@@ -410,6 +410,28 @@ class CommandTest(ScriptTestCase):
 
         self.assertTrue(self.link.exists())
 
+    def test_link_through_another_link(self):
+        """A link of the user's is kept even if it ends up at our script."""
+        self.install()
+        self.link.unlink()
+        middle = self.home / 'mycmd'
+        middle.symlink_to(self.script)
+        self.link.symlink_to(middle)
+
+        self.uninstall()
+
+        self.assertTrue(self.link.is_symlink())
+
+    def test_dir_spelled_another_way(self):
+        """The link is recognized when --dir reaches the folder through a link."""
+        self.install()
+        alias = self.home / 'alias'
+        alias.symlink_to(self.script.parent)
+
+        self.uninstall('--dir', alias)
+
+        self.assertFalse(os.path.lexists(str(self.link)))
+
     def test_link_is_removed_after_the_files(self):
         """A link left dangling by hand-deleted files still goes away."""
         self.install()

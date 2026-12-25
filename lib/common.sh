@@ -58,7 +58,11 @@ is_our_link() {
   [ -L "$COMMAND_LINK" ] || return 1
   target="$(readlink "$COMMAND_LINK")"
   case "$target" in /*) ;; *) return 1 ;; esac
-  [ "$target" = "$INSTALL_DIR/claude-signals.py" ] || [ "$target" -ef "$INSTALL_DIR/claude-signals.py" ]
+  [ "$target" = "$INSTALL_DIR/claude-signals.py" ] || {
+    # The same folder spelled another way. The link itself must point there, not
+    # to another link of yours that ends up there.
+    [ "${target##*/}" = claude-signals.py ] && [ "${target%/*}" -ef "$INSTALL_DIR" ]
+  }
 }
 
 # is_ours FILE SIGNATURE

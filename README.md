@@ -172,7 +172,7 @@ claude-signals --json       # the same data for scripts
 - **Order:** blocked on you, finished, unknown, background work, working. Within each, the longest wait goes first.
 - **States** come from `status` in Claude Code's own session files (`<config>/sessions/<pid>.json`), so unlike the tab it can't tell orphaned shells (`◎`) from other background work, and a background subagent isn't noticed. A status it doesn't know, or a file it can't read, shows as `unknown`, and a time it can't tell as `-`.
 - **Dead sessions** are left out: the process must exist, and it can't have started after its file was last written, which would mean the pid was reused.
-- **One config dir at a time:** `CLAUDE_CONFIG_DIR`, else `~/.claude`. Sessions in containers or on other machines sharing that folder can't be checked, so they may be missing.
+- **One config dir at a time:** `CLAUDE_CONFIG_DIR`, else `~/.claude`. Sessions in containers or on other machines sharing that folder can't be checked: they may be missing, or listed when they are gone if a local process has the same pid.
 - **Narrow terminals** get two lines per session. Colors need a terminal and are off with `NO_COLOR`.
 - **Control characters** in names and folders are removed or shown as `�`. `--json` keeps the exact values, escaped, so take care when printing them with something like `jq -r`.
 

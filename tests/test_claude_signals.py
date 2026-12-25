@@ -22,6 +22,7 @@ import time
 import unicodedata
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / 'bin' / 'claude-signals.py'
 CLEARED = ('CLAUDE_CONFIG_DIR', 'NO_COLOR', 'COLUMNS', 'LINES', 'PYTHONIOENCODING')
@@ -131,6 +132,19 @@ class ListTest(BoardTestCase):
 
         self.assertEqual(done.stdout, b'[]\n')
 
+    def test_unusable_output(self):
+        """A closed or full output is a short message at most."""
+        self.session(name='x')
+        for redirect, code in (('>&-', 0), ('2>&-', 0), ('>/dev/full', 1)):
+            if 'full' in redirect and not os.path.exists('/dev/full'):
+                continue
+            with self.subTest(redirect):
+                done = subprocess.run(['sh', '-c', '"$0" "$1" ' + redirect, sys.executable, str(SCRIPT)],
+                                      env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      timeout=30)
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertNotIn(b'Traceback', done.stderr)
+
     def test_closed_pipe(self):
         """`claude-signals | true` says nothing."""
         self.session(name='x')
@@ -151,7 +165,9 @@ class ProcessTest(BoardTestCase):
         gone.wait()
         zombie = subprocess.Popen(['true'])
         self.addCleanup(zombie.wait)
-        os.waitid(os.P_PID, zombie.pid, os.WEXITED | os.WNOWAIT)
+        deadline = time.time() + 20
+        while not subprocess.check_output(['ps', '-o', 'stat=', '-p', str(zombie.pid)]).startswith(b'Z'):
+            self.assertLess(time.time(), deadline, 'it never became a zombie')
         self.session(pid=gone.pid, name='gone')
         self.session(pid=zombie.pid, name='zombie')
 
@@ -199,6 +215,18 @@ class BadFileTest(BoardTestCase):
         self.assertEqual([(s['state'], s['name'], s['cwd']) for s in self.listed()],
                          [('unknown', None, None)] * len(contents))
         self.assertEqual(self.run_board().count('pid '), len(contents))
+
+    def test_half_written_file_is_read_again(self):
+        """A file caught during a write is complete on the second look."""
+        pid = self.session(b'{"name": "Fix')
+        self.addCleanup(setattr, board, 'SESSIONS', board.SESSIONS)
+        board.SESSIONS = str(self.sessions)
+
+        with mock.patch.object(board.time, 'sleep',
+                               lambda _: self.session(pid=pid, name='Fix login')):
+            found = board.live_sessions()
+
+        self.assertEqual([s['name'] for s in found], ['Fix login'])
 
     def test_impossible_times(self):
         """A time that isn't milliseconds of this era is shown as not known."""
@@ -257,7 +285,14 @@ class TerminalSafetyTest(BoardTestCase):
 
     def test_combining_marks_are_limited(self):
         """A pile of accents can't grow over the other lines."""
-        self.assertEqual(board.clean('e' + '\u0301' * 50 + 'x'), 'e' + '\u0301' * 3 + 'x')
+        self.assertEqual(board.clean('e' + '\u0301' * 50 + 'x'), 'é' + '\u0301' * 3 + 'x')
+        self.assertEqual(board.clean('q' + '\u0301\u200b' * 50), 'q' + '\u0301' * 3)
+
+    def test_arguments_in_errors(self):
+        """A usage error doesn't repeat escape codes from the arguments."""
+        for argument in ('\x1b[2J', '--\x1b[2J', '--watch=\x1b[2J'):
+            with self.subTest(argument):
+                self.assertNotIn('\x1b', self.run_board(argument, code=2))
 
     def test_ascii_terminal(self):
         """An encoding without the glyphs still prints the list."""
@@ -284,6 +319,21 @@ class WidthTest(BoardTestCase):
                     for part in ('needs approval', '4d15h', 'Migrate', 'acme', 'your turn'):
                         self.assertIn(part, text)
 
+    def test_character_widths(self):
+        """Columns of wide, combining and decomposed text."""
+        for text, columns in (('abc', 3), ('日本', 4), ('🚀', 2), ('q\u0301', 1), ('é', 1),
+                              ('\u1112\u1161\u11ab', 2), ('❤\ufe0f', 1)):
+            with self.subTest(text):
+                self.assertEqual(board.width(board.clean(text)), columns)
+
+    def test_last_line_is_not_erased(self):
+        """Nothing is erased after a line that can fill the width (xterm eats its end)."""
+        session = board.describe(1, {'name': 'n' * 99, 'cwd': '/srv/' + 'f' * 99}, 0)
+        with mock.patch.object(board, 'live_sessions', lambda: [session]):
+            for rows in (3, 9):
+                with self.subTest(rows):
+                    self.assertNotRegex(board.frame(80, rows, False), r'f\x1b')
+
     def test_piped_output_is_not_cut(self):
         """Without a terminal the whole name and folder are printed."""
         self.session(name='n' * 200, cwd='/srv/' + 'f' * 200)
@@ -303,7 +353,7 @@ class WidthTest(BoardTestCase):
                 with self.subTest(columns=columns, rows=rows):
                     lines = board.frame(columns, rows, False).split('\r\n')
                     shown = sum(' n%d' % s['pid'] in ' '.join(lines) for s in sessions)
-                    left = re.search(r'and (\d+) more', lines[-1])
+                    left = re.search(r'and (\d+) more', ' '.join(lines))
                     self.assertLessEqual(len(lines), rows)
                     if rows > 1:
                         self.assertEqual(shown + int(left.group(1) if left else 0), 8)
@@ -331,6 +381,15 @@ class PtyTestCase(BoardTestCase):
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
         return proc
+
+    def wait_for_stop(self, proc):
+        deadline = time.time() + 20
+        while True:
+            pid, status = os.waitpid(proc.pid, os.WNOHANG | os.WUNTRACED)
+            if pid:
+                return self.assertTrue(os.WIFSTOPPED(status), status)
+            self.assertLess(time.time(), deadline, 'it never stopped')
+            time.sleep(0.02)
 
     def read_until(self, needle):
         """Collect output until `needle` shows up after what was already matched."""
@@ -374,7 +433,7 @@ class WatchTest(PtyTestCase):
 
     def test_other_endings_restore_it_too(self):
         """Being told to stop, or closing the tab, goes through the same cleanup."""
-        for signum in (signal.SIGTERM, signal.SIGHUP):
+        for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
             with self.subTest(signum):
                 self.seen = b''
                 proc = self.start('--watch')
@@ -390,10 +449,47 @@ class WatchTest(PtyTestCase):
         self.read_until(b'working')
         self.session(pid=pid, name='Fix login', status='waiting')
         self.read_until(b'needs you')
-        self.resize(24, 30)
-        self.read_until(b'needs you  -')
         (self.sessions / ('%d.json' % pid)).unlink()
         self.read_until(b'No live')
+
+    def test_resize(self):
+        """A new size is drawn at once, not at the next refresh."""
+        self.session(name='Fix login', status='waiting')
+        self.start('--watch', '3600')
+        self.read_until(b'Fix login')
+
+        self.resize(24, 30)
+
+        self.read_until(b'needs you  -')
+
+    def test_background(self):
+        """`claude-signals --watch &` stops instead of covering the shell."""
+        code = ('import fcntl, os, subprocess, sys, termios; os.setsid(); '
+                'fcntl.ioctl(0, termios.TIOCSCTTY, 0); '
+                'p = subprocess.Popen(sys.argv[1:], preexec_fn=lambda: os.setpgid(0, 0)); '
+                'status = os.waitpid(p.pid, os.WUNTRACED)[1]; p.kill(); '
+                'print("stopped", os.WIFSTOPPED(status), flush=True)')
+        proc = subprocess.Popen([sys.executable, '-c', code, sys.executable, str(SCRIPT), '--watch'],
+                                env=self.env, stdin=self.slave, stdout=self.slave, stderr=self.slave)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+
+        self.read_until(b'stopped True')
+
+        self.assertNotIn(ENTER, self.seen)
+
+    def test_early_ctrl_c(self):
+        """Ctrl-C while Python is still loading the script prints no traceback."""
+        slow = self.root / 'slow'
+        slow.mkdir()
+        (slow / 'argparse.py').write_text('print("loading", flush=True)\nimport time\ntime.sleep(60)\n')
+        proc = self.start('--watch', PYTHONPATH=str(slow))
+        self.read_until(b'loading')
+
+        os.write(self.master, b'\x03')
+
+        self.assertEqual(proc.wait(timeout=20), -signal.SIGINT)
+        self.assertNotIn(b'Traceback', self.seen)
 
     def test_suspend(self):
         """Ctrl-Z gives the terminal back, and `fg` draws again."""
@@ -406,12 +502,11 @@ class WatchTest(PtyTestCase):
 
         proc.send_signal(signal.SIGTSTP)
         self.read_until(LEAVE)
-        stopped = os.waitid(os.P_PID, proc.pid, os.WSTOPPED)
+        self.wait_for_stop(proc)
         proc.send_signal(signal.SIGCONT)
         self.read_until(ENTER)
         self.read_until(b'No live')
 
-        self.assertEqual(stopped.si_code, os.CLD_STOPPED)
         self.assertIsNone(proc.poll())
 
     def test_bad_arguments(self):

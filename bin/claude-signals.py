@@ -17,17 +17,23 @@ import sys
 if __name__ == "__main__" and not sys.flags.isolated:
     del sys.path[0]
 
+import signal
+
+# Ctrl-C just ends it, even while it is still loading. --watch has its own handling.
+if __name__ == "__main__" and signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
 import argparse
 import json
 import os
 import re
 import select
 import shutil
-import signal
 import stat
 import subprocess
 import time
 import unicodedata
+from typing import NoReturn
 
 CONFIG = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 SESSIONS = os.path.join(CONFIG, "sessions")
@@ -115,45 +121,40 @@ def wrote(process: tuple[float | None, str], written: float) -> bool:
     return os.path.basename((command.split(None, 1) or [""])[0]).lower() == "claude"
 
 
-def read_state(path: str) -> tuple[dict, float] | None:
-    """(contents, modification time) of a state file; None if it isn't there.
+def read_state(path: str) -> tuple[dict | None, float] | None:
+    """(contents, modification time) of a state file; None if there isn't one.
 
-    Contents that can't be parsed come back empty.
+    The contents are None when they can't be read or parsed.
     """
-    written = 0.0
-    for attempt in range(2):
-        data = b""
+    data = b""
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        # In case it was swapped meanwhile: not through links, nor waiting on a pipe.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
-            info = os.lstat(path)
+            info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
                 return None
-            # In case it was swapped meanwhile: not through links, nor waiting on a pipe.
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            try:
-                info = os.fstat(fd)
-                if not stat.S_ISREG(info.st_mode):
-                    return None
-                while len(data) <= MAX_BYTES:
-                    chunk = os.read(fd, MAX_BYTES)
-                    if not chunk:
-                        break
-                    data += chunk
-            finally:
-                os.close(fd)
-        except FileNotFoundError:
-            return None
-        except OSError:
-            data = b""   # there, but not readable
-        written = info.st_mtime
-        if len(data) <= MAX_BYTES:
-            try:
-                state = json.loads(data)
-                return (state if isinstance(state, dict) else {}), written
-            except (ValueError, RecursionError):
-                pass
-        if attempt == 0:
-            time.sleep(0.05)   # caught halfway through a write
-    return {}, written
+            while len(data) <= MAX_BYTES:
+                chunk = os.read(fd, MAX_BYTES)
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return None, info.st_mtime
+    if len(data) <= MAX_BYTES:
+        try:
+            state = json.loads(data)
+            return (state if isinstance(state, dict) else {}), info.st_mtime
+        except (ValueError, RecursionError):
+            pass
+    return None, info.st_mtime
 
 
 def text_field(state: dict, key: str) -> str | None:
@@ -187,14 +188,15 @@ def live_sessions() -> list[dict]:
         return []
     pids = [int(m.group(1)) for m in map(STATE_FILE_RE.fullmatch, names) if m]
     table = running_processes() if pids else {}
-    sessions = []
-    for pid in pids:
-        if pid not in table if table is not None else not exists(pid):
-            continue
-        found = read_state(os.path.join(SESSIONS, "%d.json" % pid))
-        if found is None or (table is not None and not wrote(table[pid], found[1])):
-            continue
-        sessions.append(describe(pid, found[0], time.time()))
+    files = {pid: os.path.join(SESSIONS, "%d.json" % pid) for pid in pids
+             if (pid in table if table is not None else exists(pid))}
+    states = {pid: read_state(path) for pid, path in files.items()}
+    broken = [pid for pid, found in states.items() if found and found[0] is None]
+    if broken:
+        time.sleep(0.05)   # maybe caught halfway through a write
+        states.update((pid, read_state(files[pid])) for pid in broken)
+    sessions = [describe(pid, found[0] or {}, time.time()) for pid, found in states.items()
+                if found and (table is None or wrote(table[pid], found[1]))]
     # Longest in that state first; unknown times go after the known ones.
     sessions.sort(key=lambda s: (STATES.index(s["state"]), s["forSeconds"] is None,
                                  -(s["forSeconds"] or 0), s["pid"]))
@@ -206,14 +208,14 @@ def live_sessions() -> list[dict]:
 def clean(text: str) -> str:
     """Text that can't drive the terminal: no control, invisible or bidi characters."""
     out, marks = [], 0
-    for ch in text[:MAX_TEXT]:
+    for ch in unicodedata.normalize("NFC", text[:MAX_TEXT]):
         kind = unicodedata.category(ch)
+        if kind == "Cf" or "\ufe00" <= ch <= "\ufe0f":
+            continue
         marks = marks + 1 if kind in ("Mn", "Me") else 0
         if ch.isspace():
             out.append(" ")
-        elif kind == "Cf" or "\ufe00" <= ch <= "\ufe0f" or marks > 3:
-            continue
-        else:
+        elif marks <= 3:
             out.append("\ufffd" if kind[0] == "C" else ch)
     return re.sub(" +", " ", "".join(out)).strip()
 
@@ -277,7 +279,7 @@ def title(session: dict) -> str:
 
 def split_room(names: list[str], folders: list[str], room: int) -> tuple[int, int]:
     """Columns for the name and the folder, two apart, out of `room`."""
-    name = max(map(width, names))
+    name = max(len("NAME"), *map(width, names))
     path = max(map(width, folders))
     if name + 2 + path > room:
         path = min(path, max(room * 2 // 5, room - 2 - name))
@@ -321,8 +323,12 @@ def render(sessions: list[dict], columns: int | None, color: bool) -> list[list[
     return blocks
 
 
+def on_terminal() -> bool:
+    return sys.stdout is not None and sys.stdout.isatty()
+
+
 def wants_color() -> bool:
-    return (sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    return (on_terminal() and not os.environ.get("NO_COLOR")
             and os.environ.get("TERM", "dumb") != "dumb")
 
 
@@ -333,13 +339,12 @@ def nothing_found() -> str:
 # --- modes -----------------------------------------------------------------
 
 def print_json(sessions: list[dict]) -> None:
-    # Escapes everything but printable ASCII; DEL is the one json leaves out.
-    print(json.dumps(sessions, indent=2).replace("\x7f", "\\u007f"))
+    print(json.dumps(sessions, indent=2))   # escapes everything but printable ASCII
 
 
 def print_table(sessions: list[dict]) -> None:
     columns = shutil.get_terminal_size((0, 0)).columns or None
-    if columns is None and sys.stdout.isatty():
+    if columns is None and on_terminal():
         columns = 80
     for block in render(sessions, columns, wants_color()):
         print("\n".join(block))
@@ -367,7 +372,9 @@ def frame(columns: int, rows: int, color: bool) -> str:
         left -= is_row
     if left and len(lines) < rows:
         lines.append(clip("… and %d more" % left, columns))
-    return "\x1b[H" + "\r\n".join("\x1b[2K" + ln for ln in lines[:rows]) + "\x1b[J"
+    # Never erase right after a line: one that fills the width would lose its end.
+    below = "\r\n\x1b[J" if len(lines) < rows else ""
+    return "\x1b[H" + "\r\n".join("\x1b[2K" + ln for ln in lines[:rows]) + below
 
 
 def emit(text: str) -> None:
@@ -376,9 +383,23 @@ def emit(text: str) -> None:
         data = data[os.write(1, data):]
 
 
+def in_background() -> bool:
+    try:
+        return os.tcgetpgrp(1) != os.getpgrp()
+    except OSError:
+        return False   # not our controlling terminal, so no job control
+
+
+def stop(signum: int) -> None:
+    """Stop as the signal does by default; returns once continued."""
+    ours = signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+    signal.signal(signum, ours)
+
+
 def watch(interval: float) -> int:
     """Redraw until a signal ends it. Always gives the terminal back as it was."""
-    ending = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    ending = (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP)
     reader, writer = os.pipe()
     os.set_blocking(reader, False)
     os.set_blocking(writer, False)
@@ -387,12 +408,17 @@ def watch(interval: float) -> int:
     signal.set_wakeup_fd(writer, warn_on_full_buffer=False)
     for signum in ending + (signal.SIGTSTP, signal.SIGWINCH):
         signal.signal(signum, lambda *_: None)
-    color = wants_color()
+    color, shown = wants_color(), False
     try:
-        emit(ENTER_SCREEN)
         while True:
-            size = os.get_terminal_size(1)
-            emit(frame(size.columns or 80, size.lines or 24, color))
+            if in_background():
+                stop(signal.SIGTTOU)   # like any program that needs the screen, until `fg`
+            if not in_background():
+                if not shown:
+                    shown = True
+                    emit(ENTER_SCREEN)
+                size = os.get_terminal_size(1)
+                emit(frame(size.columns or 80, size.lines or 24, color))
             if not select.select([reader], [], [], interval)[0]:
                 continue
             caught = os.read(reader, 512)
@@ -400,18 +426,18 @@ def watch(interval: float) -> int:
                 if signum in caught:
                     return 0 if signum == signal.SIGINT else 128 + signum
             if signal.SIGTSTP in caught:
-                emit(LEAVE_SCREEN)
-                ours = signal.signal(signal.SIGTSTP, signal.SIG_DFL)
-                os.kill(os.getpid(), signal.SIGTSTP)   # stops here until `fg`
-                signal.signal(signal.SIGTSTP, ours)
-                emit(ENTER_SCREEN)
+                if shown:
+                    emit(LEAVE_SCREEN)
+                    shown = False
+                stop(signal.SIGTSTP)
     except OSError:
         return 1   # the terminal is gone
     finally:
-        try:
-            emit(LEAVE_SCREEN)
-        except OSError:
-            pass
+        if shown:
+            try:
+                emit(LEAVE_SCREEN)
+            except OSError:
+                pass
 
 
 def unreadable(error: OSError) -> str:
@@ -425,8 +451,13 @@ def seconds(text: str) -> float:
     return value
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        super().error(clean(message))   # it can quote the arguments as they came
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(
+    parser = Parser(
         prog="claude-signals",
         description="List the live Claude Code sessions, the ones waiting for you first.")
     mode = parser.add_mutually_exclusive_group()
@@ -435,7 +466,7 @@ def main() -> int:
                       help="keep the list on screen, refreshed every SECONDS (default: 2)")
     args = parser.parse_args()
     if args.watch is not None:
-        if not sys.stdout.isatty() or os.environ.get("TERM", "dumb") == "dumb":
+        if not on_terminal() or os.environ.get("TERM", "dumb") == "dumb":
             parser.error("--watch needs a terminal")
         return watch(args.watch)
     try:
@@ -448,14 +479,17 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(errors="replace")
-    sys.stderr.reconfigure(errors="replace")
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:   # closed with >&-
+            stream.reconfigure(errors="replace")
     try:
         code = main()
-        sys.stdout.flush()
-    except KeyboardInterrupt:
-        code = 130
-    except BrokenPipeError:   # `claude-signals | head`
+        if sys.stdout is not None:
+            sys.stdout.flush()
+    except OSError as error:
+        # What is still buffered would fail again on exit.
         os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-        code = 0
+        code = 0 if isinstance(error, BrokenPipeError) else 1   # `claude-signals | head`
+        if code:
+            print("claude-signals: can't write the list: %s" % error.strerror, file=sys.stderr)
     sys.exit(code)
