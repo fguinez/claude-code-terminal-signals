@@ -21,6 +21,8 @@ MARGIN = 4
 class StatuslineTestCase(BoardTestCase):
     def setUp(self):
         super().setUp()
+        self.env = {k: v for k, v in self.env.items()
+                    if not k.startswith(('CLAUDE_STATUSLINE_', 'CLAUDE_CODE_'))}
         self.folder = self.root / 'project'
         self.folder.mkdir()
         self.calls = self.root / 'python-calls'
@@ -35,7 +37,6 @@ class StatuslineTestCase(BoardTestCase):
             'model': {'id': 'claude-test', 'display_name': 'Claude'},
             'effort': {'level': 'high'},
             'workspace': {'current_dir': str(self.folder)},
-            'rate_limits': {'five_hour': {'used_percentage': 42.6, 'resets_at': 4102444800}},
             'context_window': {'total_input_tokens': 50000, 'context_window_size': 200000},
         }
         done = subprocess.run([BASH, str(script)], input=json.dumps(payload).encode(),
@@ -88,6 +89,13 @@ class CountTest(StatuslineTestCase):
 
         self.session(pid=os.getpid(), status='waiting')
         self.assert_waiting(0, session_id='')
+
+    def test_session_started_from_another(self):
+        """Only the closest session up the process tree is the bar's own."""
+        self.session(pid=os.getppid(), status='waiting', sessionId='outer')
+        self.session(pid=os.getpid(), status='waiting', sessionId='before /clear')
+
+        self.assert_waiting(1)
 
     def test_missing_ids_are_not_the_same_session(self):
         """Without an id on either side, another session still counts."""
@@ -200,17 +208,13 @@ class FailureTest(StatuslineTestCase):
                 self.assert_waiting(0, script=script)
 
     def test_without_ps(self):
-        """Without a usable ps it still counts, and leaves dead processes out."""
+        """Without a usable ps nothing is shown: a stale file can't be told apart."""
         ps = self.root / 'bin' / 'ps'
         ps.write_text('#!/bin/sh\nexit 1\n')
         ps.chmod(0o755)
-        gone = subprocess.Popen(['true'])
-        gone.wait()
-        self.session(pid=gone.pid, status='waiting')
-        self.session(status='waiting', sessionId='mine')
-        self.session(status='waiting', sessionId='other')
+        self.session(status='waiting')
 
-        self.assert_waiting(1)
+        self.assert_waiting(0)
 
 
 class WidthTest(StatuslineTestCase):

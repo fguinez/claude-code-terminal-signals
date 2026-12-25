@@ -82,14 +82,14 @@ def elapsed_seconds(text: str) -> int | None:
     return ((days * 24 + hours) * 60 + minutes) * 60 + seconds
 
 
-def running_processes(timeout: float = 5) -> dict[int, Process] | None:
+def running_processes() -> dict[int, Process] | None:
     """Every process by pid, or None if ps can't tell."""
     try:
         # Its own session, so Ctrl-C and Ctrl-Z in --watch reach only us.
         out = subprocess.run(
             ["ps", "-A", "-ww", "-o", "pid=,ppid=,stat=,etime=,args="],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=timeout, start_new_session=True,
+            timeout=5, start_new_session=True,
         ).stdout.decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError):
         return None
@@ -186,8 +186,7 @@ def describe(pid: int, state: dict, now: float) -> dict:
     }
 
 
-def live_states(retry: bool = True, ps_timeout: float = 5,
-                ) -> tuple[dict[int, dict], dict[int, Process] | None]:
+def live_states() -> tuple[dict[int, dict], dict[int, Process] | None]:
     """The state file of each live session by pid, {} if it is broken; and the processes.
 
     Raises OSError if the folder can't be read.
@@ -197,12 +196,12 @@ def live_states(retry: bool = True, ps_timeout: float = 5,
     except (FileNotFoundError, NotADirectoryError):
         return {}, {}
     pids = [int(m.group(1)) for m in map(STATE_FILE_RE.fullmatch, names) if m]
-    table = running_processes(ps_timeout) if pids else {}
+    table = running_processes() if pids else {}
     files = {pid: os.path.join(SESSIONS, "%d.json" % pid) for pid in pids
              if (pid in table if table is not None else exists(pid))}
     states = {pid: read_state(path) for pid, path in files.items()}
     broken = [pid for pid, found in states.items() if found and found[0] is None]
-    if broken and retry:
+    if broken:
         time.sleep(0.05)   # maybe caught halfway through a write
         states.update((pid, read_state(files[pid])) for pid in broken)
     return {pid: found[0] or {} for pid, found in states.items()
@@ -222,17 +221,17 @@ def live_sessions() -> list[dict]:
 def others_waiting(session_id: str) -> int:
     """How many sessions are blocked on you, besides the one this runs in.
 
-    That one is an ancestor of this process, or has this id: a background session
-    may draw its statusline from another process.
+    That one is the closest session among this process's ancestors, or has this id:
+    a background session may draw its statusline from another process.
     """
-    # A broken file isn't worth a second look here: the bar is redrawn often.
-    states, table = live_states(retry=False, ps_timeout=1)
-    own, pid = set(), os.getpid()
-    while table and pid in table and pid not in own:
-        own.add(pid)
-        pid = table[pid].parent
-    own.add(os.getppid())   # all there is without ps
-    return sum(state.get("status") == "waiting" and pid not in own
+    states, table = live_states()
+    if table is None:
+        return 0   # without ps, neither stale files nor our own can be told apart
+    own, seen = os.getpid(), set()
+    while own in table and own not in states and own not in seen:
+        seen.add(own)
+        own = table[own].parent
+    return sum(state.get("status") == "waiting" and pid != own
                and not (session_id and state.get("sessionId") == session_id)
                for pid, state in states.items())
 

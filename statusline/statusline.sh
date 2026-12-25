@@ -66,7 +66,7 @@ BOARD="$SCRIPT_DIR/claude-signals.py"
 [ -f "$BOARD" ] || BOARD="$SCRIPT_DIR/../bin/claude-signals.py"
 waiting=0 waiting_asked=0
 if [ "${CLAUDE_STATUSLINE_WAITING:-1}" != 0 ] &&
-   grep -qsF -D skip -d skip -e '"waiting"' -- "$CLAUDE_DIR"/sessions/*.json 2>/dev/null; then
+   grep -qsF -D skip -d skip -e '"waiting"' -- "$CLAUDE_DIR"/sessions/[1-9]*.json 2>/dev/null; then
   exec 3< <(exec python3 -I "$BOARD" "--others-waiting=$session_id" </dev/null 2>/dev/null)
   waiting_asked=1
 fi
