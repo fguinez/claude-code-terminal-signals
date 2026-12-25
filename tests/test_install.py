@@ -288,7 +288,7 @@ class PurgeTest(ScriptTestCase):
                 output = self.uninstall('--purge', code=1)
 
                 self.assertIn("Didn't purge", output)
-                self.assertEqual(len(list((self.claude / 'terminal-signals').iterdir())), 11)
+                self.assertEqual(len(list((self.claude / 'terminal-signals').iterdir())), 12)
 
     def test_unrelated_use_of_a_shared_folder_does_not_block(self):
         """Only references to the project's files count."""
@@ -318,7 +318,9 @@ class PurgeTest(ScriptTestCase):
         shutil.copytree(str(REPO), str(clone), ignore=shutil.ignore_patterns('.git'))
         for script, args in (('install.sh', []), ('uninstall.sh', ['--purge'])):
             with self.subTest(script):
-                self.run_script(script, *args, '--dir', clone / 'shell', code=1, repo=clone)
+                for folder in ('shell', 'bin'):
+                    self.run_script(script, *args, '--dir', clone / folder, code=1, repo=clone)
+        self.assertTrue((clone / 'bin' / 'claude-signals.py').exists())
         self.assertTrue((clone / 'shell' / 'claude-session-color.zsh').exists())
 
     def test_removes_own_state(self):
@@ -349,6 +351,99 @@ class PurgeTest(ScriptTestCase):
         self.uninstall('--purge')
 
         self.assertTrue(all(p.read_text() == 'mine' for p in keep))
+
+
+class CommandTest(ScriptTestCase):
+    """The claude-signals link in ~/.local/bin."""
+
+    def setUp(self):
+        super().setUp()
+        self.link = self.home / '.local' / 'bin' / 'claude-signals'
+        self.script = self.claude / 'terminal-signals' / 'claude-signals.py'
+
+    def test_round_trip(self):
+        """Installing twice leaves a command that runs; uninstalling removes it."""
+        self.install()
+        self.install()
+        ran = subprocess.run([str(self.link), '--json'], env=sandbox_env(self.home),
+                             stdout=subprocess.PIPE, encoding='utf-8', timeout=30)
+        target = os.readlink(str(self.link))
+        output = self.uninstall()
+
+        self.assertEqual((ran.returncode, ran.stdout), (0, '[]\n'))
+        self.assertEqual(target, str(self.script))
+        self.assertFalse(os.path.lexists(str(self.link)))
+        self.assertIn('Removed the command', output)
+        self.assertTrue(self.script.exists())
+
+    def test_what_is_already_there_is_kept(self):
+        """A file, a folder or a link of the user's with that name isn't touched."""
+        other = self.home / 'mine.sh'
+        other.write_text('echo mine')
+        makers = {
+            'file': lambda: self.link.write_text('echo mine'),
+            'folder': self.link.mkdir,
+            'link': lambda: self.link.symlink_to(other),
+            'broken link': lambda: self.link.symlink_to(self.home / 'gone'),
+            'relative link': lambda: self.link.symlink_to('claude-signals.py'),
+        }
+        self.link.parent.mkdir(parents=True)
+        for kind, make in makers.items():
+            with self.subTest(kind):
+                make()
+                before = self.link.lstat()
+
+                installed = self.install()
+                removed = self.uninstall('--purge')
+
+                self.assertIn('Kept %s' % self.link, installed)
+                self.assertIn('Kept %s' % self.link, removed)
+                self.assertEqual(self.link.lstat().st_ino, before.st_ino)
+                self.assertEqual(other.read_text(), 'echo mine')
+                self.link.rmdir() if kind == 'folder' else self.link.unlink()
+
+    def test_link_of_another_install_is_kept(self):
+        """Uninstalling one folder doesn't break the command of another."""
+        self.install()
+
+        self.uninstall('--purge', '--dir', self.home / 'other')
+
+        self.assertTrue(self.link.exists())
+
+    def test_link_is_removed_after_the_files(self):
+        """A link left dangling by hand-deleted files still goes away."""
+        self.install()
+        shutil.rmtree(str(self.script.parent))
+
+        self.uninstall()
+
+        self.assertFalse(os.path.lexists(str(self.link)))
+
+    def test_install_dir_is_the_bin_folder(self):
+        """With --dir ~/.local/bin nothing but the purge deletes the script."""
+        self.install('--dir', self.link.parent)
+        self.uninstall('--dir', self.link.parent)
+        kept = (self.link.parent / 'claude-signals.py').exists()
+        self.uninstall('--purge', '--dir', self.link.parent)
+
+        self.assertTrue(kept)
+        self.assertFalse(self.link.parent.exists())
+
+    def test_no_command(self):
+        """--no-command creates nothing outside the install dir."""
+        self.install('--no-command')
+
+        self.assertFalse((self.home / '.local').exists())
+
+    def test_bin_folder_that_cant_be_made(self):
+        """The rest of the install finishes without the link."""
+        (self.home / '.local').write_text('mine')
+
+        output = self.install()
+
+        self.assertIn("Couldn't create", output)
+        self.assertIn('Done.', output)
+        self.assertEqual((self.home / '.local').read_text(), 'mine')
 
 
 class DirArgumentTest(ScriptTestCase):
