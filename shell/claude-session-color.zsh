@@ -17,6 +17,9 @@
 #
 # Requires zsh. Calls the real binary via `command claude` to avoid recursion.
 claude() {
+  # The cleanup after claude must run whatever it returns.
+  setopt localoptions noerrexit noerrreturn
+
   # `expect` is what the previous option still takes, following claude's own parser:
   #   one   its value, whatever it looks like        <value>
   #   maybe a value, unless an option comes next     [value]
@@ -58,10 +61,19 @@ claude() {
   [[ -n $_orig ]] || _orig=${ZSH_NAME:-zsh}
   (( ! headless )) && [[ -t 1 ]] && interactive=1
 
+  # `always`: zsh abandons the function when Ctrl-C kills claude. It also does on Ctrl-Z,
+  # but claude is still alive then, so that cleanup is left to the copy `fg` resumes.
+  local ret=0
+
   if (( headless )) || (( has_prompt )) || (( elsewhere )) || [[ ! -t 1 ]]; then
-    command claude "$@"
-    (( interactive )) && printf '\033]0;%s\007' "$_orig"
-    return
+    {
+      command claude "$@"; ret=$?
+    } always {
+      if (( ! TRY_BLOCK_ERROR || TRY_BLOCK_INTERRUPT )); then
+        (( interactive )) && printf '\033]0;%s\007' "$_orig"
+      fi
+    }
+    return ret
   fi
 
   local dir="$HOME/.claude/session-colors"
@@ -92,12 +104,18 @@ claude() {
   fi
 
   # Launch (real binary via 'command'); release our lock on return.
-  if [[ -n $color ]]; then
-    command claude "/color $color" "$@"
-  else
-    command claude "$@"
-  fi
-  (( owns_lock )) && rm -rf "$dir/$color.lock"
-  (( interactive )) && printf '\033]0;%s\007' "$_orig"
+  {
+    if [[ -n $color ]]; then
+      command claude "/color $color" "$@"; ret=$?
+    else
+      command claude "$@"; ret=$?
+    fi
+  } always {
+    if (( ! TRY_BLOCK_ERROR || TRY_BLOCK_INTERRUPT )); then
+      (( owns_lock )) && rm -rf "$dir/$color.lock"
+      (( interactive )) && printf '\033]0;%s\007' "$_orig"
+    fi
+  }
+  return ret
 }
 # === end claude-code-terminal-signals color ===
