@@ -255,7 +255,7 @@ It passes straight through (no color) when headless (`-p`/`--print`), when there
 
 **Repo.** A session started in a multi-root workspace folder reaches its repos by path (`git -C`, `cd`, edits, worktrees), so the working directory's repo is usually the wrong one. `statusline-repo.py` scores every repo the session touches, writes more than reads, and lets older scores decay, so a one-off lookup elsewhere doesn't take the pill but moving to another repo does. It follows shell variables (`WT=...; git -C "$WT"`) and names a linked worktree after its main repo. Until the session touches a repo, the working directory's repo is shown. If your workspace folder lives inside a repo whose branch you don't want on the bar, set `CLAUDE_STATUSLINE_REPO_FALLBACK=root` in the `env` block of `settings.json`: the working directory's repo is then shown only when the directory is that repo's root.
 
-**PRs.** `statusline-prs.py` only counts PRs reached through a `gh pr` / `gh api` command or that command's output, so PRs merely quoted in a doc don't show up. It reads the transcript from where the previous run stopped, so a long session is scanned once. The last 3 are shown (`CLAUDE_STATUSLINE_PR_LIMIT`).
+**PRs.** `statusline-prs.py` only counts PRs reached through a `gh pr` / `gh api` command or that command's output, so PRs merely quoted in a doc don't show up. Listing a repo's PRs through `gh api` doesn't count either; opening one does. It reads the transcript from where the previous run stopped, so a long session is scanned once. The last 3 are shown (`CLAUDE_STATUSLINE_PR_LIMIT`).
 
 **Issues.** `statusline-issue.py` scores every issue key it finds by where it appears: your first prompt, skill arguments and writes to the tracker (through its MCP tools) weigh most, the model's own prose least. Text the harness injects (memory, skill bodies, subagent reports) doesn't count, and neither do placeholder numbers like `-123` or `-1234`. The current branch name adds weight too. The top score across all trackers wins once it clears a threshold, so a session working an incident and its Linear follow-up shows only whichever it is more about. Every tracker is off until you set its variables, for example in the `env` block of `settings.json`:
 
@@ -283,6 +283,8 @@ The team and project keys are required: only keys with those prefixes match, so 
 **Fitting the width.** Claude Code passes the terminal width as `$COLUMNS`. When the bar doesn't fit, it is redrawn at up to 14 levels of compaction, each keeping the previous ones' savings: PR repo names go first, then folders, coarser day counts, abbreviated effort, a capped branch name, fewer PRs, merged pills, and finally whole segments. Among those, a repo name outlasts the PR links, which outlast a plain path. `CLAUDE_STATUSLINE_MARGIN` (default 4) sets the columns kept free.
 
 Caches live in `~/.claude/statusline-cache/` (or under `$CLAUDE_CONFIG_DIR`); a session's cache is pruned after a month untouched.
+
+**Tests.** `python3 -m unittest discover -s tests` covers the PR and repo detection and the bar's width. It needs only `git`, `jq` and Python 3.9+. CI runs it on Linux and macOS, next to `shellcheck` and `bash -n`.
 
 ---
 
