@@ -28,7 +28,7 @@ import sys
 CACHE_DIR = os.path.join(
     os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "statusline-cache"
 )
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 HOME = os.path.expanduser("~")
 
 DECAY = 0.85
@@ -49,6 +49,11 @@ GIT_WRITES = {
 ASSIGN_RE = re.compile(r"(?:^|[\s;&|(])(?:export\s+)?([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]+)")
 VAR_RE = re.compile(r"\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)")
 HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2(?=\n|$)", re.DOTALL)
+# Quoted strings and escapes are matched first so a "#" inside them is kept; like
+# in a shell, only a "#" that starts a word opens a comment.
+COMMENT_RE = re.compile(
+    r"""(\\[^\n]#*|\\\n|'[^']*'|"(?:\\.|[^"\\])*")|(?<![^\s;&|()])#[^\n]*""", re.DOTALL
+)
 OPERATORS = {";", "&", "&&", "|", "||", "\n", "(", ")", ";;", "|&"}
 
 
@@ -110,9 +115,13 @@ def repo_of(path: str) -> tuple[str, str] | None:
 
 def segments(command: str) -> list[list[str]]:
     """Split a shell command into simple commands, respecting quotes."""
+    # shlex's own comments swallow the newline that ends them, and with it the
+    # split between that line and the next
+    command = COMMENT_RE.sub(lambda m: m.group(1) or "", command)
     lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace = " \t\r"
-    lexer.commenters = "#"
+    lexer.commenters = ""
+    lexer.wordchars += "#"
     out: list[list[str]] = [[]]
     try:
         for token in lexer:
