@@ -9,9 +9,10 @@
 #   tracking  blue     -> PRs this session created or acted on, as OSC 8 hyperlinks
 #             sapphire -> the issue, incident or card this session is about
 #                         (Linear, incident.io, ...), as an OSC 8 hyperlink
+#   waiting   red      -> how many other sessions are blocked on you
 #   usage     greens   -> 5h window, 7d window, Fable weekly bucket (Fable models only)
 #   context   maroon   -> context window consumed % + prompt-cache health
-# The model/workspace/tracking groups sit on the left, usage/context on the
+# The model/workspace/tracking/waiting groups sit on the left, usage/context on the
 # right, and a surface-colored filler stretches the bar to the full width.
 #
 # The data is gathered once, then compose() renders it at increasing levels of
@@ -36,11 +37,12 @@ GREEN="166;209;137"
 GREEN_DEEP="134;184;110"
 GREEN_DEEPER="108;160;96"
 MAROON="234;153;156"
+RED="231;130;132"
 SURFACE="65;69;89"
 CRUST="35;38;52"
 
 # group ids; groups from RIGHT_FROM on are right-aligned
-G_MODEL=0 G_WORKSPACE=1 G_TRACKING=2 G_USAGE=3 G_CONTEXT=4
+G_MODEL=0 G_WORKSPACE=1 G_TRACKING=2 G_WAITING=3 G_USAGE=4 G_CONTEXT=5
 RIGHT_FROM=$G_USAGE
 
 fg() { printf '\033[38;2;%sm' "$1"; }
@@ -55,6 +57,19 @@ effort="$(printf '%s' "$input" | jq -r '.effort.level // empty' 2>/dev/null)"
 
 transcript="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)"
 session_id="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)"
+
+# --- red: other sessions blocked on you ---
+# claude-signals.py reads the session files. It costs a python and a ps, so it
+# only runs when some file says "waiting" at all, and alongside the rest: its
+# answer is picked up from fd 3 further down.
+BOARD="$SCRIPT_DIR/claude-signals.py"
+[ -f "$BOARD" ] || BOARD="$SCRIPT_DIR/../bin/claude-signals.py"
+waiting=0 waiting_asked=0
+if [ "${CLAUDE_STATUSLINE_WAITING:-1}" != 0 ] &&
+   grep -qsF -D skip -d skip -e '"waiting"' -- "$CLAUDE_DIR"/sessions/*.json 2>/dev/null; then
+  exec 3< <(exec python3 -I "$BOARD" "--others-waiting=$session_id" </dev/null 2>/dev/null)
+  waiting_asked=1
+fi
 
 # --- the repo this session works in ---
 # A session started in a multi-root workspace folder reaches the real repos by
@@ -348,20 +363,26 @@ if [ -n "$cw_tokens" ] && [ "$cw_tokens" -gt 0 ] 2>/dev/null && [ "$cw_limit" -g
   [ -n "$used_rounded" ] && cw_short="cw ${used_rounded}%${cw_alert}"
 fi
 
+if [ "$waiting_asked" -eq 1 ]; then
+  read -r waiting <&3
+  exec 3<&-
+  case "$waiting" in ''|*[!0-9]*) waiting=0 ;; esac
+fi
+
 # --- fit: compose at increasing compaction until the bar fits $COLUMNS ---
 # Claude Code passes the terminal width as $COLUMNS; without it nothing is
 # trimmed. Each level keeps the previous ones' savings and adds one more:
-#   1 PR repo names dropped        7 only the newest PR
-#   2 dir down to 2 folders        8 groups merged, one pill per side
-#   3 dir down to 1 folder         9 dir segment dropped
-#   4 day counts rounded up (<2d) 10 PR segment dropped
-#   5 effort abbreviated (h, me)  11 effort dropped
-#   6 branch name capped at 20    12 issue dropped
-#                                 13 both halves in one pill
-#                                 14 cw cache health dropped
+#   1 PR repo names and the word   8 groups merged, one pill per side
+#     "waiting" dropped            9 dir segment dropped
+#   2 dir down to 2 folders       10 PR segment dropped
+#   3 dir down to 1 folder        11 effort dropped
+#   4 day counts rounded up (<2d) 12 issue dropped
+#   5 effort abbreviated (h, me)  13 both halves in one pill
+#   6 branch name capped at 20    14 cw cache health dropped
+#   7 only the newest PR          15 waiting count dropped
 # When the dir pill names a repo, 9 and 10 swap: a repo name tells more than
 # the PR links, a path less.
-FIT_MAX_LEVEL=14
+FIT_MAX_LEVEL=15
 DIR_DROP_LEVEL=9 PR_DROP_LEVEL=10
 [ -n "$repo_name" ] && DIR_DROP_LEVEL=10 PR_DROP_LEVEL=9
 # Claude Code pads the line 2 columns on the left and clips it ~3 short of
@@ -433,6 +454,13 @@ compose() {
 
   if [ -n "$issue_url" ] && [ "$lvl" -lt 12 ]; then
     add_seg "$SAPPHIRE" "$(link "$issue_url" "$issue_key")" "${#issue_key}"
+  fi
+
+  cur_group=$G_WAITING
+  if [ "$waiting" -gt 0 ] && [ "$lvl" -lt 15 ]; then
+    label="✦ $waiting"
+    [ "$lvl" -lt 1 ] && label="$label waiting"
+    add_seg "$RED" "$label"
   fi
 
   cur_group=$G_USAGE

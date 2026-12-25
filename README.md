@@ -12,7 +12,7 @@ Four small, independent features:
 
    The same check gates "finished" sounds: with [peon-ping](https://github.com/PeonPing/peon-ping), the done sound plays only when the tab really reads `✳`. See [Sound hooks](#sound-hooks).
 2. **Unique bar color per session** — every new interactive `claude` session opens with a different `/color`, so tabs are visually distinct at a glance.
-3. **Powerline statusline**: one bar under the prompt with the model, folder, git branch, the PRs and the Linear issue, incident.io incident, Jira issue or Trello card the session is working on, plan usage, and context and prompt-cache health. See [Statusline](#statusline).
+3. **Powerline statusline**: one bar under the prompt with the model, folder, git branch, the PRs and the Linear issue, incident.io incident, Jira issue or Trello card the session is working on, how many other sessions are blocked on you, plan usage, and context and prompt-cache health. See [Statusline](#statusline).
 4. **`claude-signals` command**: lists every live session on the machine, the ones waiting for you first, for when the tab is hidden or on another desktop. See [Listing your sessions](#listing-your-sessions).
 
 ## Demo
@@ -136,7 +136,7 @@ If you'd rather wire it up yourself:
    ```zsh
    source "/ABS/PATH/shell/claude-session-color.zsh"
    ```
-5. For the statusline, copy the four files in `statusline/` into one folder (`statusline.sh` calls the three `.py` helpers from its own directory) and add:
+5. For the statusline, copy the four files in `statusline/` and `bin/claude-signals.py` into one folder (`statusline.sh` calls the `.py` files from its own directory) and add:
 
    ```json
    { "statusLine": { "type": "command", "command": "bash \"/ABS/PATH/statusline.sh\"" } }
@@ -288,6 +288,7 @@ It passes straight through (no color) when headless (`-p`/`--print`), when there
 | yellow | That repo's branch, `*` when dirty, `⇡ n` / `⇣ n` ahead/behind its upstream |
 | blue | PRs this session created or acted on, as clickable [OSC 8](https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda) links |
 | sapphire | The issue, incident or card this session is about (Linear, incident.io, Jira, Trello), also a link (opt-in, see below) |
+| red | `✦ 2 waiting`: how many **other** sessions are blocked on you; hidden when there are none (see below) |
 | greens | Time left and % used of the 5-hour and weekly windows, plus the Fable weekly bucket while a Fable model is selected |
 | maroon | Context used against the auto-compact window (`!` past 200k tokens; see below), then prompt-cache health: hit ratio while warm, the tokens the next turn re-sends once it is cold |
 
@@ -318,9 +319,11 @@ It passes straight through (no color) when headless (`-p`/`--print`), when there
 
 The team and project keys are required: only keys with those prefixes match, so `UTF-8` or `SHA-256` aren't taken for issues. Keep the Linear and Jira lists apart; a key both claim goes to Linear.
 
+**Other sessions.** The red pill counts the sessions stopped at a question or an approval (`needs you`, `needs approval` and `has a question` in [`claude-signals`](#listing-your-sessions), which tells you which ones they are). Finished ones (`✳`) don't count, or the pill would hardly ever go away. Dead sessions and the bar's own are left out, and files that can't be read or understood are ignored. Claude Code redraws the bar when something happens in its own session, so while that one is idle the number stays as it was. To keep it current, add [`refreshInterval`](https://code.claude.com/docs/en/statusline#manually-configure-a-status-line) to the `statusLine` entry in `settings.json`; it runs the whole bar again every that many seconds, and re-running `install.sh` removes it. Set `CLAUDE_STATUSLINE_WAITING=0` in the `env` block to turn the pill off.
+
 **Plan usage.** `rate_limits` is missing from the payload before the first API response, so the last values seen are cached and shown until fresh ones arrive. A window is dropped once its reset time passes. The Fable bucket never reaches the payload at all; it is read from Claude Code's own cache in `~/.claude.json` and hidden once that copy is more than 6 hours old.
 
-**Fitting the width.** Claude Code passes the terminal width as `$COLUMNS`. When the bar doesn't fit, it is redrawn at up to 14 levels of compaction, each keeping the previous ones' savings: PR repo names go first, then folders, coarser day counts, abbreviated effort, a capped branch name, fewer PRs, merged pills, and finally whole segments. Among those, a repo name outlasts the PR links, which outlast a plain path. `CLAUDE_STATUSLINE_MARGIN` (default 4) sets the columns kept free.
+**Fitting the width.** Claude Code passes the terminal width as `$COLUMNS`. When the bar doesn't fit, it is redrawn at up to 15 levels of compaction, each keeping the previous ones' savings: PR repo names go first, then folders, coarser day counts, abbreviated effort, a capped branch name, fewer PRs, merged pills, and finally whole segments. Among those, a repo name outlasts the PR links, which outlast a plain path; the count of waiting sessions loses its word first but goes last. `CLAUDE_STATUSLINE_MARGIN` (default 4) sets the columns kept free.
 
 Caches live in `~/.claude/statusline-cache/` (or under `$CLAUDE_CONFIG_DIR`); a session's cache is pruned after a month untouched.
 
