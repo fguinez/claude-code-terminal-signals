@@ -2,7 +2,7 @@
 
 Tell your [Claude Code](https://claude.com/claude-code) sessions apart at a glance — straight from the terminal tab bar.
 
-Three small, independent features:
+Four small, independent features:
 
 1. **Attention glyphs** — a glyph prefix tells you what each session wants from you, alongside the **conversation name** (not the folder):
    - `✦ <name>` — Claude is asking a clarifying question (`AskUserQuestion`)
@@ -13,6 +13,7 @@ Three small, independent features:
    The same check gates "finished" sounds: with [peon-ping](https://github.com/PeonPing/peon-ping), the done sound plays only when the tab really reads `✳`. See [Sound hooks](#sound-hooks).
 2. **Unique bar color per session** — every new interactive `claude` session opens with a different `/color`, so tabs are visually distinct at a glance.
 3. **Powerline statusline**: one bar under the prompt with the model, folder, git branch, the PRs and the Linear issue, incident.io incident, Jira issue or Trello card the session is working on, plan usage, and context and prompt-cache health. See [Statusline](#statusline).
+4. **`claude-signals` command**: lists every live session on the machine, the ones waiting for you first, for when the tab is hidden or on another desktop. See [Listing your sessions](#listing-your-sessions).
 
 ## Demo
 
@@ -54,7 +55,7 @@ The `✳` "finished" mark has the mirror problem — it appears the moment Claud
 ## Requirements
 
 - **Claude Code** v2.1.141+ (`claude` CLI) — the attention glyphs rely on the `terminalSequence` hook output, which older versions don't emit.
-- **python3** — used by the hooks (JSON parsing, process scan), the statusline helpers, and the installer and uninstaller.
+- **python3** — used by the hooks (JSON parsing, process scan), the statusline helpers, the `claude-signals` command, and the installer and uninstaller. The 3.9 that ships with macOS's developer tools is enough.
 - **zsh** — required only for the per-session color feature. The attention-glyph hooks are shell-agnostic.
 - **jq**, a [Nerd Font](https://www.nerdfonts.com/) and a truecolor terminal, for the statusline only.
 - macOS or Linux. (The glyphs use OSC title escapes supported by standalone terminals like iTerm2, Terminal.app, Ghostty, Warp, etc. The VS Code / Cursor integrated terminal needs one extra setting — see [Cursor / VS Code integrated terminal](#cursor--vs-code-integrated-terminal).)
@@ -79,11 +80,12 @@ Options:
 ./install.sh --no-color            # skip the per-session color wrapper
 ./install.sh --no-hooks            # skip the attention glyphs (hooks)
 ./install.sh --no-statusline       # skip the statusline
+./install.sh --no-command          # skip the claude-signals command
 ./install.sh --replace-statusline  # take over a statusLine you already have
 ./install.sh --dir PATH            # custom install dir (default: ~/.claude/terminal-signals)
 ```
 
-The installer is **idempotent** and **non-destructive**: it backs up `settings.json` before editing and only touches the hook entries it owns (anything referencing `term-title.sh` / `term-perm.sh` / `term-busy.sh` / `term-agents.sh`), so it won't disturb other hooks you have. The one exception is [peon-ping](https://github.com/PeonPing/peon-ping): its `Stop` and `Notification` hooks are wrapped in `term-done.sh` (see [Sound hooks](#sound-hooks)), and `uninstall.sh` unwraps them. It also leaves an existing `statusLine` alone unless you pass `--replace-statusline`. A relative `--dir` is turned into an absolute path, and the install stops if that folder already has a file of yours with one of its names (your own `statusline.sh`, say).
+The installer is **idempotent** and **non-destructive**: it backs up `settings.json` before editing and only touches the hook entries it owns (anything referencing `term-title.sh` / `term-perm.sh` / `term-busy.sh` / `term-agents.sh`), so it won't disturb other hooks you have. The one exception is [peon-ping](https://github.com/PeonPing/peon-ping): its `Stop` and `Notification` hooks are wrapped in `term-done.sh` (see [Sound hooks](#sound-hooks)), and `uninstall.sh` unwraps them. It also leaves an existing `statusLine` alone unless you pass `--replace-statusline`. A relative `--dir` is turned into an absolute path, and the install stops if that folder already has a file of yours with one of its names (your own `statusline.sh`, say). The `claude-signals` command is a link in `~/.local/bin`; if something with that name is already there, it is kept and the installer tells you.
 
 ### Cursor / VS Code integrated terminal
 
@@ -139,6 +141,44 @@ If you'd rather wire it up yourself:
    ```json
    { "statusLine": { "type": "command", "command": "bash \"/ABS/PATH/statusline.sh\"" } }
    ```
+6. For the `claude-signals` command, link `bin/claude-signals.py` from a folder in your `PATH`:
+
+   ```sh
+   ln -s "/ABS/PATH/claude-signals.py" ~/.local/bin/claude-signals
+   ```
+
+---
+
+## Listing your sessions
+
+A glyph only helps while you can see the tab. `claude-signals` lists the live sessions from any terminal:
+
+```
+$ claude-signals
+  STATE             FOR  NAME                        FOLDER
+✿ needs approval    12m  Fix login redirect          ~/code/acme-web
+✦ has a question     3m  Plan the billing migration  ~/code/billing
+✳ your turn       2h45m  Update the API docs         ~/code/acme-api
+⧗ background         1m  Watch the release pipeline  ~/code/acme-web
+⠋ working           40s  Add dark mode               ~/code/design-kit
+```
+
+```sh
+claude-signals              # print the list once
+claude-signals --watch      # keep it on screen, refreshed every 2 seconds (--watch 10 for 10); Ctrl-C quits
+claude-signals --json       # the same data for scripts
+```
+
+- **Order:** blocked on you, finished, unknown, background work, working. Within each, the longest wait goes first.
+- **States** come from `status` in Claude Code's own session files (`<config>/sessions/<pid>.json`), so unlike the tab it can't tell orphaned shells (`◎`) from other background work, and a background subagent isn't noticed. A status it doesn't know, or a file it can't read, shows as `unknown`, and a time it can't tell as `-`.
+- **Dead sessions** are left out: the process must exist, and it can't have started after its file was last written, which would mean the pid was reused.
+- **One config dir at a time:** `CLAUDE_CONFIG_DIR`, else `~/.claude`. Sessions in containers or on other machines sharing that folder can't be checked, so they may be missing.
+- **Narrow terminals** get two lines per session. Colors need a terminal and are off with `NO_COLOR`.
+- **Control characters** in names and folders are removed or shown as `�`. `--json` keeps the exact values, escaped, so take care when printing them with something like `jq -r`.
+
+`--json` prints an array of objects with `pid`, `state` (`waiting`, `idle`, `unknown`, `shell` or `busy`), `status` (as Claude Code wrote it), `waitingFor`, `forSeconds`, `name` and `cwd`. Everything but `pid` and `state` can be `null`.
+
+> Those session files aren't documented and may change. The supported way to read session state is [`claude agents --json`](https://code.claude.com/docs/en/agent-view#list-sessions-as-json); this command reads the files because that output doesn't say how long a session has been in its state, nor tell background shells apart.
 
 ---
 
@@ -289,13 +329,14 @@ Caches live in `~/.claude/statusline-cache/` (or under `$CLAUDE_CONFIG_DIR`); a 
 ## Uninstall
 
 ```sh
-./uninstall.sh            # remove hooks, statusline + color wrapper (keeps installed files)
+./uninstall.sh            # remove hooks, statusline, color wrapper + command (keeps installed files)
 ./uninstall.sh --purge    # also delete the installed files and their state
 ./uninstall.sh --dir PATH # if you installed with --dir
 ```
 
 - Pass the same `--dir` you installed with: the statusline entry and `--purge` are matched against that folder. Installs made with a relative `--dir` by an older version are recognized too; run it from the folder you installed from so `--purge` finds the files.
 - `--purge` only deletes files it recognizes as this project's, plus the subagent markers (`<config dir>/terminal-signals/agents`) and color locks (`~/.claude/session-colors`). Anything else in the install dir stays, and the folder is removed only if it ends up empty. If a hook, `statusLine` or `.zshrc` line you wrote by hand still uses the files, it lists them and deletes nothing.
+- The `claude-signals` link in `~/.local/bin` is removed only if it points to the install dir. A file or another link with that name stays, and so does the folder.
 - If you installed into several config dirs (`CLAUDE_CONFIG_DIR`), run `uninstall.sh` for each one before using `--purge`; it can't find the others by itself.
 - peon-ping hooks get their original command back, but keep the `async` and the 15 s minimum `timeout` the installer gave them.
 - If `settings.json` isn't valid JSON, it stops with an error before changing anything. Fix the file and run it again.
