@@ -373,8 +373,11 @@ class PtyTestCase(BoardTestCase):
 
     def start(self, *args, **env):
         """Run it on the pty, which becomes its controlling terminal."""
-        code = ('import fcntl, os, sys, termios; os.setsid(); '
-                'fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])')
+        # A suite started with `&` from a script inherits an ignored Ctrl-C.
+        code = ('import fcntl, os, signal, sys, termios; os.setsid(); '
+                'fcntl.ioctl(0, termios.TIOCSCTTY, 0); '
+                'signal.signal(signal.SIGINT, signal.SIG_DFL); '
+                'os.execv(sys.argv[1], sys.argv[1:])')
         proc = subprocess.Popen([sys.executable, '-c', code, sys.executable, str(SCRIPT), *args],
                                 env=dict(self.env, **env), stdin=self.slave, stdout=self.slave,
                                 stderr=self.slave)
@@ -408,8 +411,10 @@ class ColorTest(PtyTestCase):
                              ({'TERM': 'dumb'}, False)):
             with self.subTest(env):
                 self.seen = b''
-                self.start(**env)
+                proc = self.start(**env)
                 self.read_until(b'Fix login')
+                # Until it exits, the terminal is its own and the next one can't take it.
+                self.assertEqual(proc.wait(timeout=20), 0)
                 self.assertEqual(b'\x1b[' in self.seen, colored)
                 self.assertIn(b'needs you', self.seen)
 
