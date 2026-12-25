@@ -7,14 +7,47 @@
 # Passes straight through to claude (no color) when:
 #   - headless (-p/--print),
 #   - there's no TTY (IDE, pipes, automation),
-#   - you already gave your own prompt/positional arg (so it isn't clobbered).
+#   - you already gave your own prompt/positional arg (so it isn't clobbered),
+#   - the session won't run in this terminal (--bg, --cloud, --desktop...).
+#
+# The value of an option (`--model opus`, `--resume <id>`) is not a prompt. Options
+# that take one are listed below, from `claude --help` (minus the --print-only ones);
+# one that isn't listed counts as a flag, so its value reads as a prompt and the
+# session just gets no color.
 #
 # Requires zsh. Calls the real binary via `command claude` to avoid recursion.
 claude() {
-  local a headless=0 has_prompt=0
+  # `expect` is what the previous option still takes, following claude's own parser:
+  #   one   its value, whatever it looks like        <value>
+  #   maybe a value, unless an option comes next     [value]
+  #   some  one value, then as `many`                <values...>
+  #   many  every value up to the next option
+  #   rest  nothing: after `--` it's all prompt
+  local a expect="" headless=0 has_prompt=0 elsewhere=0
   for a in "$@"; do
+    case $expect in
+      one) expect=""; continue ;;
+      some) expect=many; continue ;;
+      maybe) expect=""; [[ $a == -?* ]] || continue ;;
+      many) [[ $a == -?* ]] || continue; expect="" ;;
+      rest) has_prompt=1; break ;;
+    esac
     case $a in
-      -p|--print) headless=1 ;;
+      --) expect=rest ;;
+      --print|-p*|-[chv]*p*) headless=1 ;;   # also bundled, as in -cp
+      --bg|--background|--desktop|--cloud|--cloud=*|--remote|--remote=*|--teleport|--teleport=*|--environment|--environment=*)
+        elsewhere=1 ;;
+      --agent|--agents|--append-system-prompt|--append-system-prompt-file|--autocompact|\
+      --debug-file|--effort|--fallback-model|--model|-n|--name|--permission-mode|\
+      --plugin-dir|--plugin-url|--remote-control-session-name-prefix|--session-id|\
+      --setting-sources|--settings|--system-prompt|--system-prompt-file|\
+      --system-prompt-snapshot)
+        expect=one ;;
+      -d|--debug|--from-pr|--prompt-suggestions|--remote-control|-r|--resume|-w|--worktree)
+        expect=maybe ;;
+      --add-dir|--allowedTools|--allowed-tools|--betas|--disallowedTools|--disallowed-tools|\
+      --file|--mcp-config|--tools)
+        expect=some ;;
       -*) ;;
       *) has_prompt=1 ;;
     esac
@@ -25,7 +58,7 @@ claude() {
   [[ -n $_orig ]] || _orig=${ZSH_NAME:-zsh}
   (( ! headless )) && [[ -t 1 ]] && interactive=1
 
-  if (( headless )) || (( has_prompt )) || [[ ! -t 1 ]]; then
+  if (( headless )) || (( has_prompt )) || (( elsewhere )) || [[ ! -t 1 ]]; then
     command claude "$@"
     (( interactive )) && printf '\033]0;%s\007' "$_orig"
     return
