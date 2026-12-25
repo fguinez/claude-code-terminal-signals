@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Installer for claude-code-terminal-signals.
 #
-#   ./install.sh                       # install all three features
+#   ./install.sh                       # install all four features
 #   ./install.sh --no-color            # skip the per-session color wrapper (zsh)
 #   ./install.sh --no-hooks            # skip the tab attention glyphs (hooks)
 #   ./install.sh --no-statusline       # skip the powerline statusline
+#   ./install.sh --no-command          # skip the claude-signals command
 #   ./install.sh --replace-statusline  # take over a statusLine you already have
 #   ./install.sh --dir PATH            # custom install dir (default: ~/.claude/terminal-signals)
 #
 # Idempotent: safe to re-run. It backs up settings.json before editing and only
 # touches the entries it owns (hooks referencing term-*.sh, and a statusLine
 # pointing at its own statusline.sh). peon-ping's Stop/Notification hooks are
-# wrapped in term-done.sh so its done sound only plays on a real ✳.
+# wrapped in term-done.sh so its done sound only plays on a real ✳. The command is
+# a link in ~/.local/bin; anything already there with its name is kept.
 set -euo pipefail
 
 REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,6 +26,7 @@ ZSHRC="${ZDOTDIR:-$HOME}/.zshrc"
 DO_HOOKS=1
 DO_COLOR=1
 DO_STATUSLINE=1
+DO_COMMAND=1
 REPLACE_STATUSLINE=0
 
 while [ $# -gt 0 ]; do
@@ -31,9 +34,10 @@ while [ $# -gt 0 ]; do
     --no-hooks) DO_HOOKS=0 ;;
     --no-color) DO_COLOR=0 ;;
     --no-statusline) DO_STATUSLINE=0 ;;
+    --no-command) DO_COMMAND=0 ;;
     --replace-statusline) REPLACE_STATUSLINE=1 ;;
     --dir) check_dir_arg "$@"; INSTALL_DIR="$2"; shift ;;
-    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
   shift
@@ -68,10 +72,11 @@ cp "$REPO_DIR/shell/claude-session-color.zsh" "$INSTALL_DIR/"
 cp "$REPO_DIR/statusline/statusline.sh" "$REPO_DIR/statusline/statusline-prs.py" \
    "$REPO_DIR/statusline/statusline-issue.py" "$REPO_DIR/statusline/statusline-repo.py" \
    "$INSTALL_DIR/"
+cp "$REPO_DIR/bin/claude-signals.py" "$INSTALL_DIR/"
 chmod +x "$INSTALL_DIR/term-title.sh" "$INSTALL_DIR/term-perm.sh" \
          "$INSTALL_DIR/term-busy.sh" "$INSTALL_DIR/term-agents.sh" \
          "$INSTALL_DIR/term-defer.sh" "$INSTALL_DIR/term-done.sh" \
-         "$INSTALL_DIR/statusline.sh"
+         "$INSTALL_DIR/statusline.sh" "$INSTALL_DIR/claude-signals.py"
 
 # One backup per run, taken before any feature edits settings.json.
 if { [ "$DO_HOOKS" -eq 1 ] || [ "$DO_STATUSLINE" -eq 1 ]; } && [ -f "$SETTINGS" ]; then
@@ -233,6 +238,25 @@ PY
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# Feature 4 — claude-signals command
+# ---------------------------------------------------------------------------
+if [ "$DO_COMMAND" -eq 1 ]; then
+  board="$INSTALL_DIR/claude-signals.py"
+  if is_our_link; then
+    echo "✓ Command already linked at $COMMAND_LINK"
+  elif [ -e "$COMMAND_LINK" ] || [ -L "$COMMAND_LINK" ]; then
+    echo "! Kept $COMMAND_LINK: it isn't the link this installer makes for $INSTALL_DIR."
+    echo "  Move it and re-run to add the command, or run it as: \"$board\""
+    DO_COMMAND=0
+  elif mkdir -p "${COMMAND_LINK%/*}" && ln -s "$board" "$COMMAND_LINK"; then
+    echo "✓ Linked the command at $COMMAND_LINK"
+  else
+    echo "! Couldn't create $COMMAND_LINK. The command still runs as: \"$board\""
+    DO_COMMAND=0
+  fi
+fi
+
 echo
 echo "Done. Next steps:"
 if [ "$DO_HOOKS" -eq 1 ] || [ "$DO_STATUSLINE" -eq 1 ]; then
@@ -240,6 +264,13 @@ if [ "$DO_HOOKS" -eq 1 ] || [ "$DO_STATUSLINE" -eq 1 ]; then
 fi
 if [ "$DO_COLOR" -eq 1 ]; then
   echo "  • Run 'source ~/.zshrc' (or open a new terminal) to enable per-session colors."
+fi
+if [ "$DO_COMMAND" -eq 1 ]; then
+  echo "  • Run 'claude-signals' to list your sessions, or 'claude-signals --watch' to keep them in view."
+  case ":$PATH:" in
+    *":${COMMAND_LINK%/*}:"*) ;;
+    *) echo "    ${COMMAND_LINK%/*} isn't in your PATH: add it, or the command won't be found." ;;
+  esac
 fi
 if [ "$DO_HOOKS" -eq 1 ]; then
   echo "  • Cursor / VS Code integrated terminal? Its tabs don't show OSC titles by"
