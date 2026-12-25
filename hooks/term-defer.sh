@@ -83,8 +83,8 @@ st = st if st is not None else settled
 work = agents or (st == 'shell' if seen_status else shells)
 
 config = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
-# term-busy.sh's tool-shell signature, minus `< /dev/null`: Claude Code drops that
-# redirect when the command has a heredoc, and such a shell must still count.
+# Same tool-shell signature as term-busy.sh; see there for why it leaves out
+# `< /dev/null`.
 SIGNATURE = ('shell-snapshots/snapshot-', 'pwd -P >|')
 OURS = ('term-title.sh', 'term-perm.sh', 'term-busy.sh', 'term-agents.sh', 'term-done.sh')
 
