@@ -17,8 +17,16 @@
 # The data is gathered once, then compose() renders it at increasing levels of
 # compaction until the bar fits in $COLUMNS (see the "fit" section at the end).
 set -u
-# character counts below are visible widths, which needs a UTF-8 ctype
-export LC_ALL=en_US.UTF-8
+# Character counts below are visible widths, which needs a UTF-8 ctype. The user's
+# own locale won't do: printf '%.0f' rejects "42.5" under a decimal comma. Start
+# from C so a locale that fails to load can't leave the inherited one active.
+export LC_ALL=C
+for utf8_locale in en_US.UTF-8 C.UTF-8; do
+  { LC_ALL=$utf8_locale; } 2>/dev/null
+  utf8_probe=$'\303\251'
+  [ "${#utf8_probe}" -eq 1 ] && break
+  LC_ALL=C
+done
 
 input="$(cat)"
 
