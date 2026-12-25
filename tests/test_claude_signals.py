@@ -5,6 +5,7 @@
 The live sessions are `sleep` processes. The command must never start `claude`:
 a fake one comes first in PATH, and every test checks that it didn't run.
 """
+import errno
 import fcntl
 import importlib.util
 import json
@@ -251,16 +252,30 @@ class BadFileTest(BoardTestCase):
 
         self.assertEqual(self.listed(), [])
 
+    def test_folder_that_cannot_be_entered(self):
+        """A folder that can only be listed is reported once, not file by file."""
+        self.session(name='x')
+        # Denied by hand, since root can enter any folder.
+        denied = PermissionError(errno.EACCES, 'Permission denied')
+        with mock.patch.object(board, 'SESSIONS', str(self.sessions)), \
+                mock.patch.object(board.os, 'lstat', side_effect=denied):
+            with self.assertRaises(PermissionError):
+                board.live_sessions()
+            self.assertIn("Can't read", board.frame(80, 24, False))
+
     @unittest.skipIf(os.getuid() == 0, 'root reads everything')
     def test_no_permission(self):
         """An unreadable file is unknown; an unreadable folder is an error."""
         pid = self.session(name='x')
         (self.sessions / ('%d.json' % pid)).chmod(0)
         self.assertEqual([s['state'] for s in self.listed()], ['unknown'])
-        self.sessions.chmod(0)
         self.addCleanup(self.sessions.chmod, 0o755)
-
-        self.assertIn("Can't read", self.run_board(code=1))
+        for mode in (0, 0o644):
+            with self.subTest(oct(mode)):
+                self.sessions.chmod(mode)
+                text = self.run_board(code=1)
+                self.assertIn("Can't read", text)
+                self.assertNotIn('Traceback', text)
 
 
 class TerminalSafetyTest(BoardTestCase):

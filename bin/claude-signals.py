@@ -124,11 +124,17 @@ def wrote(process: tuple[float | None, str], written: float) -> bool:
 def read_state(path: str) -> tuple[dict | None, float] | None:
     """(contents, modification time) of a state file; None if there isn't one.
 
-    The contents are None when they can't be read or parsed.
+    The contents are None when they can't be read or parsed. Raises PermissionError
+    if the folder can be listed but not entered, since no file in it can be seen.
     """
     data = b""
     try:
         info = os.lstat(path)
+    except PermissionError:
+        raise
+    except OSError:
+        return None
+    try:
         if not stat.S_ISREG(info.st_mode):
             return None
         # In case it was swapped meanwhile: not through links, nor waiting on a pipe.
