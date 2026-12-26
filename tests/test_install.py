@@ -189,6 +189,25 @@ class RoundTripTest(ScriptTestCase):
         self.assertEqual((after.st_mode, after.st_uid, after.st_gid),
                          (before.st_mode, before.st_uid, before.st_gid))
 
+    def test_file_of_a_group_the_user_is_not_in(self):
+        """The group can't be copied to a new file, so the original is edited in place."""
+        fd, name = tempfile.mkstemp(dir='/tmp')   # gets the group `wheel` on macOS
+        os.write(fd, b'{"model": "opus"}')
+        os.close(fd)
+        shutil.move(name, str(self.settings))
+        before = self.settings.stat()
+        if os.getuid() == 0 or before.st_gid in os.getgroups() + [os.getgid()]:
+            self.skipTest("can't create such a file here")
+
+        self.install()
+        installed = self.commands()
+        self.uninstall('--purge')
+
+        self.assertTrue(installed)
+        self.assertEqual(self.read_settings()['model'], 'opus')
+        self.assertEqual(self.settings.stat().st_gid, before.st_gid)
+        self.assertEqual(list(self.claude.glob('.terminal-signals.*')), [])
+
     def test_modules_in_the_current_folder_are_ignored(self):
         """A json.py next to the user doesn't run inside the scripts."""
         for name in ('json', 'copy', 'os'):
@@ -289,6 +308,52 @@ class PurgeTest(ScriptTestCase):
 
                 self.assertIn("Didn't purge", output)
                 self.assertEqual(len(list((self.claude / 'terminal-signals').iterdir())), 12)
+
+    def test_escaped_or_differently_cased_references_are_kept(self):
+        """A path spelled with \\-escaped spaces or another case still counts as in use."""
+        folder = self.home / 'My Dir'
+        self.install('--no-hooks', '--no-statusline', '--no-color', '--dir', folder)
+        for path in ('~/My\\ Dir', '"$HOME/my dir"'):
+            with self.subTest(path):
+                self.write_settings({'hooks': {'Stop': [{'hooks': [
+                    {'type': 'command', 'command': 'sh %s/term-done.sh afplay x' % path}]}]}})
+
+                output = self.uninstall('--purge', '--dir', folder, code=1)
+
+                self.assertIn("Didn't purge", output)
+                self.assertEqual(len(list(folder.iterdir())), 11)
+
+    def test_reference_to_a_folder_with_an_apostrophe_is_kept(self):
+        """Quotes that belong to the folder's name don't hide the reference."""
+        folder = self.home / "it's"
+        self.install('--no-hooks', '--no-statusline', '--no-color', '--dir', folder)
+        self.write_settings({'hooks': {'Stop': [{'hooks': [
+            {'type': 'command', 'command': 'bash "%s/term-done.sh" afplay x' % folder}]}]}})
+
+        self.assertIn("Didn't purge", self.uninstall('--purge', '--dir', folder, code=1))
+
+    def test_references_under_a_home_with_an_apostrophe_are_kept(self):
+        """`~` and $HOME expand to the same spelling as the install dir."""
+        self.home = self.home / "o'brien"
+        self.home.mkdir()
+        self.install('--no-hooks', '--no-statusline', '--no-color')
+        for base in ('~', '"$HOME"', '"%s"' % self.home):
+            with self.subTest(base):
+                (self.home / '.zshrc').write_text(
+                    'source %s/.claude/terminal-signals/claude-session-color.zsh\n' % base)
+
+                self.assertIn("Didn't purge", self.uninstall('--purge', code=1))
+
+    def test_dir_in_another_case(self):
+        """Where paths ignore case, the statusLine goes away with its files."""
+        self.install('--dir', self.home / 'MyBin')
+        if not (self.home / 'mybin').exists():
+            self.skipTest('case-sensitive file system')
+
+        self.uninstall('--purge', '--dir', self.home / 'mybin')
+
+        self.assertNotIn('statusLine', self.read_settings())
+        self.assertFalse((self.home / 'MyBin').exists())
 
     def test_unrelated_use_of_a_shared_folder_does_not_block(self):
         """Only references to the project's files count."""
