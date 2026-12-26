@@ -189,6 +189,25 @@ class RoundTripTest(ScriptTestCase):
         self.assertEqual((after.st_mode, after.st_uid, after.st_gid),
                          (before.st_mode, before.st_uid, before.st_gid))
 
+    def test_file_of_a_group_the_user_is_not_in(self):
+        """The group can't be copied to a new file, so the original is edited in place."""
+        fd, name = tempfile.mkstemp(dir='/tmp')   # gets the group `wheel` on macOS
+        os.write(fd, b'{"model": "opus"}')
+        os.close(fd)
+        shutil.move(name, str(self.settings))
+        before = self.settings.stat()
+        if os.getuid() == 0 or before.st_gid in os.getgroups() + [os.getgid()]:
+            self.skipTest("can't create such a file here")
+
+        self.install()
+        installed = self.commands()
+        self.uninstall('--purge')
+
+        self.assertTrue(installed)
+        self.assertEqual(self.read_settings()['model'], 'opus')
+        self.assertEqual(self.settings.stat().st_gid, before.st_gid)
+        self.assertEqual(list(self.claude.glob('.terminal-signals.*')), [])
+
     def test_modules_in_the_current_folder_are_ignored(self):
         """A json.py next to the user doesn't run inside the scripts."""
         for name in ('json', 'copy', 'os'):
@@ -303,6 +322,15 @@ class PurgeTest(ScriptTestCase):
 
                 self.assertIn("Didn't purge", output)
                 self.assertEqual(len(list(folder.iterdir())), 11)
+
+    def test_reference_to_a_folder_with_an_apostrophe_is_kept(self):
+        """Quotes that belong to the folder's name don't hide the reference."""
+        folder = self.home / "it's"
+        self.install('--no-hooks', '--no-statusline', '--no-color', '--dir', folder)
+        self.write_settings({'hooks': {'Stop': [{'hooks': [
+            {'type': 'command', 'command': 'bash "%s/term-done.sh" afplay x' % folder}]}]}})
+
+        self.assertIn("Didn't purge", self.uninstall('--purge', '--dir', folder, code=1))
 
     def test_dir_in_another_case(self):
         """Where paths ignore case, the statusLine goes away with its files."""

@@ -295,7 +295,7 @@ Caches live in `~/.claude/statusline-cache/` (or under `$CLAUDE_CONFIG_DIR`); a 
 ```
 
 - Pass the same `--dir` you installed with: the statusline entry and `--purge` are matched against that folder. Installs made with a relative `--dir` by an older version are recognized too; run it from the folder you installed from so `--purge` finds the files.
-- `--purge` only deletes files it recognizes as this project's, plus the subagent markers (`<config dir>/terminal-signals/agents`) and color locks (`~/.claude/session-colors`). Anything else in the install dir stays, and the folder is removed only if it ends up empty. If a hook, `statusLine` or `.zshrc` line you wrote by hand still uses the files, it lists them and deletes nothing.
+- `--purge` only deletes files it recognizes as this project's, plus the subagent markers (`<config dir>/terminal-signals/agents`) and color locks (`~/.claude/session-colors`). Anything else in the install dir stays, and the folder is removed only if it ends up empty. If a hook, `statusLine` or `.zshrc` line you wrote by hand still uses the files, it lists them and deletes nothing. It only sees lines that spell out the folder and the file name, not globs or your own variables.
 - If you installed into several config dirs (`CLAUDE_CONFIG_DIR`), run `uninstall.sh` for each one before using `--purge`; it can't find the others by itself.
 - peon-ping hooks get their original command back, but keep the `async` and the 15 s minimum `timeout` the installer gave them.
 - If `settings.json` isn't valid JSON, it stops with an error before changing anything. Fix the file and run it again.
