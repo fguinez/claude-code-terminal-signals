@@ -97,6 +97,13 @@ class CountTest(StatuslineTestCase):
 
         self.assert_waiting(1)
 
+    def test_drawn_from_inside_another(self):
+        """When a file has the bar's own id, the session it runs under is another one."""
+        self.session(status='waiting', sessionId='mine')
+        self.session(pid=os.getpid(), status='waiting', sessionId='outer')
+
+        self.assert_waiting(1)
+
     def test_missing_ids_are_not_the_same_session(self):
         """Without an id on either side, another session still counts."""
         self.session(status='waiting')

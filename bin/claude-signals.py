@@ -227,18 +227,22 @@ def live_sessions() -> list[dict]:
 def others_waiting(session_id: str) -> int:
     """How many sessions are blocked on you, besides the one this runs in.
 
-    That one is the closest session among this process's ancestors, or has this id:
-    a background session may draw its statusline from another process.
+    That one has this id or, if none does, is the closest session among this
+    process's ancestors: a background session may draw its statusline from
+    another process, and a file can still have the id from before a /clear.
     """
     states, table = live_states()
     if table is None:
         return 0   # without ps, neither stale files nor our own can be told apart
-    own, seen = os.getpid(), set()
-    while own in table and own not in states and own not in seen:
-        seen.add(own)
-        own = table[own].parent
-    return sum(state.get("status") == "waiting" and pid != own
-               and not (session_id and state.get("sessionId") == session_id)
+    own = {pid for pid, state in states.items()
+           if session_id and state.get("sessionId") == session_id}
+    if not own:
+        pid, seen = os.getpid(), set()
+        while pid in table and pid not in states and pid not in seen:
+            seen.add(pid)
+            pid = table[pid].parent
+        own = {pid}
+    return sum(state.get("status") == "waiting" and pid not in own
                for pid, state in states.items())
 
 
