@@ -5,7 +5,7 @@ Reads the state file each session keeps at <config>/sessions/<pid>.json. Its
 format isn't documented, so every field is optional here: a file that is broken
 or has values we don't know still lists its session, as "unknown".
 
-Usage: claude-signals [--json | --watch [SECONDS]]
+Usage: claude-signals [--json | --watch [SECONDS] | --others-waiting SESSION_ID]
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ import stat
 import subprocess
 import time
 import unicodedata
-from typing import NoReturn
+from typing import NamedTuple, NoReturn
 
 CONFIG = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 SESSIONS = os.path.join(CONFIG, "sessions")
@@ -67,6 +67,12 @@ LEAVE_SCREEN = "\x1b[?25h\x1b[?1049l"
 
 # --- reading ---------------------------------------------------------------
 
+class Process(NamedTuple):
+    started: float | None
+    command: str
+    parent: int
+
+
 def elapsed_seconds(text: str) -> int | None:
     """Parse the etime column of ps: [[days-]hours:]minutes:seconds."""
     match = re.fullmatch(r"(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)", text)
@@ -76,12 +82,12 @@ def elapsed_seconds(text: str) -> int | None:
     return ((days * 24 + hours) * 60 + minutes) * 60 + seconds
 
 
-def running_processes() -> dict[int, tuple[float | None, str]] | None:
-    """pid -> (start time, command) of every process, or None if ps can't tell."""
+def running_processes() -> dict[int, Process] | None:
+    """Every process by pid, or None if ps can't tell."""
     try:
         # Its own session, so Ctrl-C and Ctrl-Z in --watch reach only us.
         out = subprocess.run(
-            ["ps", "-A", "-ww", "-o", "pid=,stat=,etime=,args="],
+            ["ps", "-A", "-ww", "-o", "pid=,ppid=,stat=,etime=,args="],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             timeout=5, start_new_session=True,
         ).stdout.decode("utf-8", "replace")
@@ -89,12 +95,13 @@ def running_processes() -> dict[int, tuple[float | None, str]] | None:
         return None
     now, table = time.time(), {}
     for line in out.split("\n"):
-        parts = line.split(None, 3)
-        if len(parts) < 3 or not parts[0].isdigit() or parts[1].startswith("Z"):
+        parts = line.split(None, 4)
+        if (len(parts) < 4 or not (parts[0].isdigit() and parts[1].isdigit())
+                or parts[2].startswith("Z")):
             continue
-        elapsed = elapsed_seconds(parts[2])
-        table[int(parts[0])] = (None if elapsed is None else now - elapsed,
-                                parts[3] if len(parts) > 3 else "")
+        elapsed = elapsed_seconds(parts[3])
+        table[int(parts[0])] = Process(None if elapsed is None else now - elapsed,
+                                       parts[4] if len(parts) > 4 else "", int(parts[1]))
     return table if os.getpid() in table else None
 
 
@@ -108,17 +115,16 @@ def exists(pid: int) -> bool:
     return True
 
 
-def wrote(process: tuple[float | None, str], written: float) -> bool:
+def wrote(process: Process, written: float) -> bool:
     """Whether this process can be the one that wrote its state file, or reused the pid.
 
     A process can't have written a file before it started. A `claude` gets the
     benefit of the doubt, since it would have replaced the file with its own: on
     Linux, start times move when the clock is adjusted (WSL after a suspend).
     """
-    started, command = process
-    if started is None or started <= written + CLOCK_SLACK:
+    if process.started is None or process.started <= written + CLOCK_SLACK:
         return True
-    return os.path.basename((command.split(None, 1) or [""])[0]).lower() == "claude"
+    return os.path.basename((process.command.split(None, 1) or [""])[0]).lower() == "claude"
 
 
 def read_state(path: str) -> tuple[dict | None, float] | None:
@@ -186,12 +192,15 @@ def describe(pid: int, state: dict, now: float) -> dict:
     }
 
 
-def live_sessions() -> list[dict]:
-    """The sessions to show, in order. Raises OSError if the folder can't be read."""
+def live_states() -> tuple[dict[int, dict], dict[int, Process] | None]:
+    """The state file of each live session by pid, {} if it is broken; and the processes.
+
+    Raises OSError if the folder can't be read.
+    """
     try:
         names = os.listdir(SESSIONS)
     except (FileNotFoundError, NotADirectoryError):
-        return []
+        return {}, {}
     pids = [int(m.group(1)) for m in map(STATE_FILE_RE.fullmatch, names) if m]
     table = running_processes() if pids else {}
     files = {pid: os.path.join(SESSIONS, "%d.json" % pid) for pid in pids
@@ -201,12 +210,40 @@ def live_sessions() -> list[dict]:
     if broken:
         time.sleep(0.05)   # maybe caught halfway through a write
         states.update((pid, read_state(files[pid])) for pid in broken)
-    sessions = [describe(pid, found[0] or {}, time.time()) for pid, found in states.items()
-                if found and (table is None or wrote(table[pid], found[1]))]
+    return {pid: found[0] or {} for pid, found in states.items()
+            if found and (table is None or wrote(table[pid], found[1]))}, table
+
+
+def live_sessions() -> list[dict]:
+    """The sessions to show, in order. Raises OSError if the folder can't be read."""
+    states, _ = live_states()
+    sessions = [describe(pid, state, time.time()) for pid, state in states.items()]
     # Longest in that state first; unknown times go after the known ones.
     sessions.sort(key=lambda s: (STATES.index(s["state"]), s["forSeconds"] is None,
                                  -(s["forSeconds"] or 0), s["pid"]))
     return sessions
+
+
+def others_waiting(session_id: str) -> int:
+    """How many sessions are blocked on you, besides the one this runs in.
+
+    That one has this id or, if none does, is the closest session among this
+    process's ancestors: a background session may draw its statusline from
+    another process, and a file can still have the id from before a /clear.
+    """
+    states, table = live_states()
+    if table is None:
+        return 0   # without ps, neither stale files nor our own can be told apart
+    own = {pid for pid, state in states.items()
+           if session_id and state.get("sessionId") == session_id}
+    if not own:
+        pid, seen = os.getpid(), set()
+        while pid in table and pid not in states and pid not in seen:
+            seen.add(pid)
+            pid = table[pid].parent
+        own = {pid}
+    return sum(state.get("status") == "waiting" and pid not in own
+               for pid, state in states.items())
 
 
 # --- drawing ---------------------------------------------------------------
@@ -470,12 +507,18 @@ def main() -> int:
     mode.add_argument("--json", action="store_true", help="print them as a JSON array")
     mode.add_argument("--watch", nargs="?", type=seconds, const=2.0, metavar="SECONDS",
                       help="keep the list on screen, refreshed every SECONDS (default: 2)")
+    mode.add_argument("--others-waiting", metavar="SESSION_ID",
+                      help="print how many sessions are blocked on you besides this one "
+                           "(used by the statusline)")
     args = parser.parse_args()
     if args.watch is not None:
         if not on_terminal() or os.environ.get("TERM", "dumb") == "dumb":
             parser.error("--watch needs a terminal")
         return watch(args.watch)
     try:
+        if args.others_waiting is not None:
+            print(others_waiting(args.others_waiting))
+            return 0
         sessions = live_sessions()
     except OSError as error:
         print("claude-signals: %s" % unreadable(error), file=sys.stderr)
