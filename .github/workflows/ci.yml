@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq locales shellcheck
+          sudo locale-gen en_US.UTF-8
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          for tool in jq shellcheck; do
+            command -v "$tool" || brew install "$tool"
+          done
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: shellcheck
+        if: always()
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck -S warning
+      - name: Bash syntax
+        if: always()
+        run: git ls-files -z '*.sh' | xargs -0 -n 1 /bin/bash -n

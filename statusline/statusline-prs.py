@@ -16,13 +16,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 import time
 
 CACHE_DIR = os.path.join(
     os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "statusline-cache"
 )
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 MAX_PRS = 12
 
 URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)")
@@ -32,6 +33,14 @@ API_RE = re.compile(r"\brepos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pulls/(\d+)")
 GH_PR_RE = re.compile(
     r"(?:^|[\n;&|]|\$\()\s*(?:[A-Za-z_]\w*=\S*\s+)*gh\s+(?:pr|api)\b"
 )
+# One `gh api` call: its arguments, up to the first unquoted operator or newline.
+GH_API_ARGS_RE = re.compile(
+    r"""\bgh\s+api\b((?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\n;&|'"\\])*)""", re.DOTALL
+)
+PULLS_ENDPOINT_RE = re.compile(
+    r"^(?:https://api\.github\.com)?/?repos/(?:[^/\s]+/[^/\s]+|\$\{?\w+\}?)/pulls$"
+)
+API_FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
 REPO_FLAG_RE = re.compile(r"(?:-R|--repo)[=\s]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
 BARE_NUM_RE = re.compile(
     r"\bgh\s+pr\s+(?:view|checks|edit|comment|merge|close|reopen|ready|diff|review)\s+#?(\d+)\b"
@@ -90,6 +99,45 @@ def iter_text(node, out: list[str]) -> None:
         for key in ("text", "content", "stdout", "stderr"):
             if key in node:
                 iter_text(node[key], out)
+
+
+def opens_pr(command: str) -> bool:
+    """Whether a `gh api` call in command creates a pull request.
+
+    Listing the same endpoint doesn't count: its output names every PR of the repo.
+    """
+    for args in GH_API_ARGS_RE.findall(command):
+        try:
+            words = shlex.split(args)
+        except ValueError:
+            continue
+        comment = next((i for i, word in enumerate(words) if word.startswith("#")), None)
+        # the last word keeps the ")" of an enclosing $(...)
+        words = [word.rstrip(")") for word in words[:comment]]
+        if not any(PULLS_ENDPOINT_RE.match(word) for word in words):
+            continue
+        method = None
+        has_fields = False
+        for word, following in zip(words, words[1:] + [""]):
+            if word in ("-X", "--method"):
+                method = following
+            elif word.startswith("--method="):
+                method = word.split("=", 1)[1]
+            elif word.startswith("-X"):
+                method = word[2:].lstrip("=")
+            elif word.startswith(API_FIELD_FLAGS):
+                has_fields = True
+        # like gh: fields turn the request into a POST unless a method is given
+        if method.upper() == "POST" if method else has_fields:
+            return True
+    return False
+
+
+def names_pr(command: str) -> bool:
+    """Whether a command runs `gh` on a pull request."""
+    if not GH_PR_RE.search(command):
+        return False
+    return any(s in command for s in ("gh pr", "/pull/", "/pulls/")) or opens_pr(command)
 
 
 def refs_in(
@@ -153,7 +201,7 @@ def main() -> int:
             chunk = chunk[: cut + 1]
 
         for raw in chunk.splitlines():
-            if b"gh pr" not in raw and b"/pull/" not in raw and b"/pulls/" not in raw:
+            if not any(s in raw for s in (b"gh pr", b"gh api", b"/pull/", b"/pulls/")):
                 continue
             try:
                 entry = json.loads(raw)
@@ -169,7 +217,7 @@ def main() -> int:
                 texts: list[str] = []
                 if kind == "tool_use":
                     command = (item.get("input") or {}).get("command")
-                    if not isinstance(command, str) or not GH_PR_RE.search(command):
+                    if not isinstance(command, str) or not names_pr(command):
                         continue
                     if item.get("id"):
                         pending.add(item["id"])

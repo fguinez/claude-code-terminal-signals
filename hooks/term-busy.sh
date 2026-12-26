@@ -177,6 +177,7 @@ owner=$3
 
 # Resolve the sibling scripts next to this one so the set stays install-location
 # independent, and forward the payload — stdin is already consumed here.
+# shellcheck disable=SC1007  # an empty CDPATH for this cd only
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 CONFIG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
