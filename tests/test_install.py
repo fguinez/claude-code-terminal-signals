@@ -321,7 +321,7 @@ class PurgeTest(ScriptTestCase):
                 output = self.uninstall('--purge', '--dir', folder, code=1)
 
                 self.assertIn("Didn't purge", output)
-                self.assertEqual(len(list(folder.iterdir())), 11)
+                self.assertEqual(len(list(folder.iterdir())), 12)
 
     def test_reference_to_a_folder_with_an_apostrophe_is_kept(self):
         """Quotes that belong to the folder's name don't hide the reference."""
