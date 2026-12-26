@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Uninstaller for claude-code-terminal-signals.
-#   ./uninstall.sh            # remove hooks, statusline + color wrapper, keep installed files
+#   ./uninstall.sh            # remove hooks, statusline, color wrapper + command, keep installed files
 #   ./uninstall.sh --purge    # also delete the files the installer placed and their state
 #   ./uninstall.sh --dir PATH # if you installed with --dir
 #
@@ -159,6 +159,14 @@ if any(b'claude-session-color.zsh' in ln and not ln.lstrip().startswith(b'#') fo
 else:
     print("✓ Removed color wrapper from %s" % path)
 PY
+fi
+
+# Remove the command's link, never a file or a link someone else put there.
+if is_our_link; then
+  rm -f -- "$COMMAND_LINK"
+  echo "✓ Removed the command from $COMMAND_LINK"
+elif [ -e "$COMMAND_LINK" ] || [ -L "$COMMAND_LINK" ]; then
+  echo "! Kept $COMMAND_LINK: it isn't the link the installer makes for $INSTALL_DIR."
 fi
 
 if [ "$PURGE" -eq 1 ]; then

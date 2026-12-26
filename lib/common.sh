@@ -14,7 +14,8 @@ claude-session-color.zsh|=== claude-code-terminal-signals: unique bar color per 
 statusline.sh|# Claude Code statusline, styled after starship
 statusline-prs.py|Extract the pull requests this session created or acted on, for the statusline.
 statusline-issue.py|this session is about, for the statusline.
-statusline-repo.py|Pick the git repo this session is working in, for the statusline.'
+statusline-repo.py|Pick the git repo this session is working in, for the statusline.
+claude-signals.py|List the live Claude Code sessions on this machine, the ones waiting for you first.'
 
 die() { echo "✗ $*" >&2; exit 1; }
 
@@ -40,11 +41,28 @@ absolute_path() {
 # The clone's own sources would match every signature.
 refuse_source_dir() {
   local sub
-  for sub in hooks shell statusline; do
+  for sub in hooks shell statusline bin; do
     if [ "$INSTALL_DIR" -ef "$REPO_DIR/$sub" ]; then
       die "$INSTALL_DIR holds this repo's sources; pick another --dir. Nothing was changed."
     fi
   done
+}
+
+# The command's place in the PATH: a link to claude-signals.py in the install dir.
+# shellcheck disable=SC2034
+COMMAND_LINK="$HOME/.local/bin/claude-signals"
+
+# Whether COMMAND_LINK is the link we make for this install dir, and nothing else.
+is_our_link() {
+  local target
+  [ -L "$COMMAND_LINK" ] || return 1
+  target="$(readlink "$COMMAND_LINK")"
+  case "$target" in /*) ;; *) return 1 ;; esac
+  [ "$target" = "$INSTALL_DIR/claude-signals.py" ] || {
+    # The same folder spelled another way. The link itself must point there, not
+    # to another link of yours that ends up there.
+    [ "${target##*/}" = claude-signals.py ] && [ "${target%/*}" -ef "$INSTALL_DIR" ]
+  }
 }
 
 # is_ours FILE SIGNATURE
