@@ -80,6 +80,13 @@ for event in ('Stop', 'Notification'):
                 h['command'] = cmd.split('/term-done.sh" ', 1)[1]
 
 
+def same_folder(a, b):
+    try:
+        return os.path.samefile(a, b)   # also when only the case differs, on macOS
+    except OSError:
+        return os.path.realpath(a) == os.path.realpath(b)
+
+
 def is_our_statusline(command):
     """Whether it runs statusline.sh from the install dir; someone else's stays."""
     if os.environ['FOREIGN_STATUSLINE'] == '1':
@@ -96,7 +103,7 @@ def is_our_statusline(command):
             continue
         folder = os.path.normpath(folder)
         if os.path.isabs(folder):
-            if os.path.realpath(folder) == os.path.realpath(install_dir):
+            if same_folder(folder, install_dir):
                 return True
         # Older installers registered a relative --dir as typed.
         elif folder == as_given or install_dir.endswith('/' + folder):

@@ -290,6 +290,31 @@ class PurgeTest(ScriptTestCase):
                 self.assertIn("Didn't purge", output)
                 self.assertEqual(len(list((self.claude / 'terminal-signals').iterdir())), 11)
 
+    def test_escaped_or_differently_cased_references_are_kept(self):
+        """A path spelled with \\-escaped spaces or another case still counts as in use."""
+        folder = self.home / 'My Dir'
+        self.install('--no-hooks', '--no-statusline', '--no-color', '--dir', folder)
+        for path in ('~/My\\ Dir', '"$HOME/my dir"'):
+            with self.subTest(path):
+                self.write_settings({'hooks': {'Stop': [{'hooks': [
+                    {'type': 'command', 'command': 'sh %s/term-done.sh afplay x' % path}]}]}})
+
+                output = self.uninstall('--purge', '--dir', folder, code=1)
+
+                self.assertIn("Didn't purge", output)
+                self.assertEqual(len(list(folder.iterdir())), 11)
+
+    def test_dir_in_another_case(self):
+        """Where paths ignore case, the statusLine goes away with its files."""
+        self.install('--dir', self.home / 'MyBin')
+        if not (self.home / 'mybin').exists():
+            self.skipTest('case-sensitive file system')
+
+        self.uninstall('--purge', '--dir', self.home / 'mybin')
+
+        self.assertNotIn('statusLine', self.read_settings())
+        self.assertFalse((self.home / 'MyBin').exists())
+
     def test_unrelated_use_of_a_shared_folder_does_not_block(self):
         """Only references to the project's files count."""
         mybin = self.home / 'mybin'

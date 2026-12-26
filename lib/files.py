@@ -91,7 +91,7 @@ def expand(text):
     """Spell the paths in a command the way the install dir is spelled."""
     home = os.path.expanduser('~')
     config = os.environ.get('CLAUDE_CONFIG_DIR') or home + '/.claude'
-    text = re.sub(r'["\']', '', text)
+    text = re.sub(r'["\'\\]', '', text)   # quoted or escaped spaces
     text = re.sub(r'\$HOME\b|\$\{HOME\}|(?<![\w./~-])~(?=/)', lambda _: home, text)
     text = re.sub(r'\$CLAUDE_CONFIG_DIR\b|\$\{CLAUDE_CONFIG_DIR(:?-[^}]*)?\}', lambda _: config, text)
     return re.sub(r'/{2,}', '/', text)
@@ -115,8 +115,9 @@ def references(path, folders, filenames):
             pass
     found = []
     for candidate in candidates:
-        full = expand(candidate)
-        in_folder = any(re.search(r'(?<![\w./-])%s(?![\w.-])' % re.escape(d), full) for d in folders)
+        full = expand(candidate).lower()   # macOS paths ignore case
+        in_folder = any(re.search(r'(?<![\w./-])%s(?![\w.-])' % re.escape(d.lower()), full)
+                        for d in folders)
         if in_folder and any(names(full, n) for n in filenames):
             found.append(candidate.strip())
     return found
