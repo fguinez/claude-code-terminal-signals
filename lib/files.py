@@ -62,14 +62,22 @@ def write(path, data):
     try:
         with os.fdopen(fd, 'wb') as f:
             f.write(data)
-        made = os.stat(temp)
-        if (made.st_uid, made.st_gid) != (owner.st_uid, owner.st_gid):
-            os.chown(temp, owner.st_uid, owner.st_gid)
-        shutil.copymode(path, temp)
-        os.replace(temp, path)
+        try:
+            made = os.stat(temp)
+            if (made.st_uid, made.st_gid) != (owner.st_uid, owner.st_gid):
+                os.chown(temp, owner.st_uid, owner.st_gid)
+            shutil.copymode(path, temp)
+            os.replace(temp, path)
+            return
+        except OSError:
+            pass
     except BaseException:
         os.unlink(temp)
         raise
+    # A group the user isn't in (common on macOS) or a bind mount: callers made a backup.
+    os.unlink(temp)
+    with open(path, 'wb') as f:
+        f.write(data)
 
 
 def write_settings(path, cfg):
@@ -87,14 +95,17 @@ def strings(value):
             yield from strings(v)
 
 
+def unquote(text):
+    return re.sub(r'["\'\\]', '', text)
+
+
 def expand(text):
     """Spell the paths in a command the way the install dir is spelled."""
     home = os.path.expanduser('~')
     config = os.environ.get('CLAUDE_CONFIG_DIR') or home + '/.claude'
-    text = re.sub(r'["\']', '', text)
     text = re.sub(r'\$HOME\b|\$\{HOME\}|(?<![\w./~-])~(?=/)', lambda _: home, text)
     text = re.sub(r'\$CLAUDE_CONFIG_DIR\b|\$\{CLAUDE_CONFIG_DIR(:?-[^}]*)?\}', lambda _: config, text)
-    return re.sub(r'/{2,}', '/', text)
+    return re.sub(r'/{2,}', '/', unquote(text))   # last: HOME may have an apostrophe too
 
 
 def references(path, folders, filenames):
@@ -115,8 +126,9 @@ def references(path, folders, filenames):
             pass
     found = []
     for candidate in candidates:
-        full = expand(candidate)
-        in_folder = any(re.search(r'(?<![\w./-])%s(?![\w.-])' % re.escape(d), full) for d in folders)
+        full = expand(candidate).lower()   # macOS paths ignore case
+        in_folder = any(re.search(r'(?<![\w./-])%s(?![\w.-])' % re.escape(unquote(d).lower()), full)
+                        for d in folders)
         if in_folder and any(names(full, n) for n in filenames):
             found.append(candidate.strip())
     return found
