@@ -377,9 +377,13 @@ class WidthTest(BoardTestCase):
 class PtyTestCase(BoardTestCase):
     def setUp(self):
         super().setUp()
+        self.open_pty()
+
+    def open_pty(self):
+        """A new terminal: on macOS, one is unusable once the session it controls ends."""
         self.master, self.slave = pty.openpty()
         self.addCleanup(os.close, self.master)
-        self.addCleanup(lambda: self.slave is not None and os.close(self.slave))
+        self.addCleanup(os.close, self.slave)
         self.resize(24, 100)
         self.seen = b''
 
@@ -396,9 +400,18 @@ class PtyTestCase(BoardTestCase):
         proc = subprocess.Popen([sys.executable, '-c', code, sys.executable, str(SCRIPT), *args],
                                 env=dict(self.env, **env), stdin=self.slave, stdout=self.slave,
                                 stderr=self.slave)
-        self.addCleanup(proc.wait)
+        self.addCleanup(self.finish, proc, self.master)
         self.addCleanup(proc.kill)
         return proc
+
+    def finish(self, proc, master=None):
+        """Wait for its exit status, reading what it prints: macOS doesn't let it exit before."""
+        master, deadline = master or self.master, time.time() + 20
+        while proc.poll() is None:
+            self.assertLess(time.time(), deadline, 'it never ended')
+            if select.select([master], [], [], 0.02)[0]:
+                self.seen += os.read(master, 65536)
+        return proc.returncode
 
     def wait_for_stop(self, proc):
         deadline = time.time() + 20
@@ -415,7 +428,10 @@ class PtyTestCase(BoardTestCase):
         while needle not in self.seen[start:]:
             if not select.select([self.master], [], [], max(0, deadline - time.time()))[0]:
                 self.fail('%r never came: %r' % (needle, self.seen))
-            self.seen += os.read(self.master, 65536)
+            data = os.read(self.master, 65536)
+            if not data:
+                self.fail('the terminal closed before %r: %r' % (needle, self.seen))
+            self.seen += data
 
 
 class ColorTest(PtyTestCase):
@@ -425,11 +441,10 @@ class ColorTest(PtyTestCase):
         for env, colored in (({}, True), ({'NO_COLOR': ''}, True), ({'NO_COLOR': '1'}, False),
                              ({'TERM': 'dumb'}, False)):
             with self.subTest(env):
-                self.seen = b''
+                self.open_pty()
                 proc = self.start(**env)
                 self.read_until(b'Fix login')
-                # Until it exits, the terminal is its own and the next one can't take it.
-                self.assertEqual(proc.wait(timeout=20), 0)
+                self.assertEqual(self.finish(proc), 0)
                 self.assertEqual(b'\x1b[' in self.seen, colored)
                 self.assertIn(b'needs you', self.seen)
 
@@ -438,15 +453,15 @@ class WatchTest(PtyTestCase):
     def test_ctrl_c_restores_the_terminal(self):
         """Ctrl-C ends it with status 0 and leaves the screen, cursor and modes as before."""
         self.session(name='Fix login', status='waiting')
-        before = termios.tcgetattr(self.slave)
+        before = termios.tcgetattr(self.master)
         proc = self.start('--watch')
         self.read_until(b'Fix login')
 
         os.write(self.master, b'\x03')
         self.read_until(LEAVE)
 
-        self.assertEqual(proc.wait(timeout=20), 0)
-        self.assertEqual(termios.tcgetattr(self.slave), before)
+        self.assertEqual(self.finish(proc), 0)
+        self.assertEqual(termios.tcgetattr(self.master), before)
         self.assertEqual((self.seen.count(ENTER), self.seen.count(LEAVE)), (1, 1))
         self.assertTrue(self.seen.endswith(LEAVE))
         self.assertNotIn(b'Traceback', self.seen)
@@ -455,12 +470,12 @@ class WatchTest(PtyTestCase):
         """Being told to stop, or closing the tab, goes through the same cleanup."""
         for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
             with self.subTest(signum):
-                self.seen = b''
+                self.open_pty()
                 proc = self.start('--watch')
                 self.read_until(b'No live')
                 proc.send_signal(signum)
                 self.read_until(LEAVE)
-                self.assertEqual(proc.wait(timeout=20), 128 + signum)
+                self.assertEqual(self.finish(proc), 128 + signum)
 
     def test_refreshes(self):
         """Changes, new sizes and files that vanish show up without a restart."""
@@ -491,7 +506,7 @@ class WatchTest(PtyTestCase):
                 'print("stopped", os.WIFSTOPPED(status), flush=True)')
         proc = subprocess.Popen([sys.executable, '-c', code, sys.executable, str(SCRIPT), '--watch'],
                                 env=self.env, stdin=self.slave, stdout=self.slave, stderr=self.slave)
-        self.addCleanup(proc.wait)
+        self.addCleanup(self.finish, proc)
         self.addCleanup(proc.kill)
 
         self.read_until(b'stopped True')
@@ -508,7 +523,7 @@ class WatchTest(PtyTestCase):
 
         os.write(self.master, b'\x03')
 
-        self.assertEqual(proc.wait(timeout=20), -signal.SIGINT)
+        self.assertEqual(self.finish(proc), -signal.SIGINT)
         self.assertNotIn(b'Traceback', self.seen)
 
     def test_suspend(self):
