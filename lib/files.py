@@ -103,10 +103,9 @@ def expand(text):
     """Spell the paths in a command the way the install dir is spelled."""
     home = os.path.expanduser('~')
     config = os.environ.get('CLAUDE_CONFIG_DIR') or home + '/.claude'
-    text = unquote(text)
     text = re.sub(r'\$HOME\b|\$\{HOME\}|(?<![\w./~-])~(?=/)', lambda _: home, text)
     text = re.sub(r'\$CLAUDE_CONFIG_DIR\b|\$\{CLAUDE_CONFIG_DIR(:?-[^}]*)?\}', lambda _: config, text)
-    return re.sub(r'/{2,}', '/', text)
+    return re.sub(r'/{2,}', '/', unquote(text))   # last: HOME may have an apostrophe too
 
 
 def references(path, folders, filenames):

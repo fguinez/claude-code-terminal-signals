@@ -332,6 +332,18 @@ class PurgeTest(ScriptTestCase):
 
         self.assertIn("Didn't purge", self.uninstall('--purge', '--dir', folder, code=1))
 
+    def test_references_under_a_home_with_an_apostrophe_are_kept(self):
+        """`~` and $HOME expand to the same spelling as the install dir."""
+        self.home = self.home / "o'brien"
+        self.home.mkdir()
+        self.install('--no-hooks', '--no-statusline', '--no-color')
+        for base in ('~', '"$HOME"', '"%s"' % self.home):
+            with self.subTest(base):
+                (self.home / '.zshrc').write_text(
+                    'source %s/.claude/terminal-signals/claude-session-color.zsh\n' % base)
+
+                self.assertIn("Didn't purge", self.uninstall('--purge', code=1))
+
     def test_dir_in_another_case(self):
         """Where paths ignore case, the statusLine goes away with its files."""
         self.install('--dir', self.home / 'MyBin')
