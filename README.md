@@ -83,7 +83,7 @@ Options:
 ./install.sh --dir PATH            # custom install dir (default: ~/.claude/terminal-signals)
 ```
 
-The installer is **idempotent** and **non-destructive**: it backs up `settings.json` before editing and only touches the hook entries it owns (anything referencing `term-title.sh` / `term-perm.sh` / `term-busy.sh` / `term-agents.sh`), so it won't disturb other hooks you have. The one exception is [peon-ping](https://github.com/PeonPing/peon-ping): its `Stop` and `Notification` hooks are wrapped in `term-done.sh` (see [Sound hooks](#sound-hooks)), and `uninstall.sh` unwraps them. It also leaves an existing `statusLine` alone unless you pass `--replace-statusline`.
+The installer is **idempotent** and **non-destructive**: it backs up `settings.json` before editing and only touches the hook entries it owns (anything referencing `term-title.sh` / `term-perm.sh` / `term-busy.sh` / `term-agents.sh`), so it won't disturb other hooks you have. The one exception is [peon-ping](https://github.com/PeonPing/peon-ping): its `Stop` and `Notification` hooks are wrapped in `term-done.sh` (see [Sound hooks](#sound-hooks)), and `uninstall.sh` unwraps them. It also leaves an existing `statusLine` alone unless you pass `--replace-statusline`. A relative `--dir` is turned into an absolute path, and the install stops if that folder already has a file of yours with one of its names (your own `statusline.sh`, say).
 
 ### Cursor / VS Code integrated terminal
 
@@ -292,11 +292,16 @@ Caches live in `~/.claude/statusline-cache/` (or under `$CLAUDE_CONFIG_DIR`); a 
 
 ```sh
 ./uninstall.sh            # remove hooks, statusline + color wrapper (keeps installed files)
-./uninstall.sh --purge    # also delete the install dir and color lock dir
+./uninstall.sh --purge    # also delete the installed files and their state
 ./uninstall.sh --dir PATH # if you installed with --dir
 ```
 
-Pass the same `--dir` you installed with: the statusline entry and `--purge` are matched against that folder.
+- Pass the same `--dir` you installed with: the statusline entry and `--purge` are matched against that folder. Installs made with a relative `--dir` by an older version are recognized too; run it from the folder you installed from so `--purge` finds the files.
+- `--purge` only deletes files it recognizes as this project's, plus the subagent markers (`<config dir>/terminal-signals/agents`) and color locks (`~/.claude/session-colors`). Anything else in the install dir stays, and the folder is removed only if it ends up empty. If a hook, `statusLine` or `.zshrc` line you wrote by hand still uses the files, it lists them and deletes nothing. It only sees lines that spell out the folder and the file name, not globs or your own variables.
+- If you installed into several config dirs (`CLAUDE_CONFIG_DIR`), run `uninstall.sh` for each one before using `--purge`; it can't find the others by itself.
+- peon-ping hooks get their original command back, but keep the `async` and the 15 s minimum `timeout` the installer gave them.
+- If `settings.json` isn't valid JSON, it stops with an error before changing anything. Fix the file and run it again.
+- `settings.json` and `.zshrc` are backed up next to the original (`.bak.<timestamp>`) before being edited.
 
 ---
 
