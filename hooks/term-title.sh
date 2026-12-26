@@ -17,6 +17,8 @@ payload="${TERM_TITLE_PAYLOAD:-$(cat 2>/dev/null)}"
 GLYPH="$glyph" PEON_PAYLOAD="$payload" python3 <<'PY'
 import json, os, glob, re
 
+CONFIG = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
+
 glyph = os.environ.get('GLYPH', '')
 raw = os.environ.get('PEON_PAYLOAD', '') or ''
 try:
@@ -33,14 +35,14 @@ transcript = data.get('transcript_path') or ''
 
 
 def manual_name(sid):
-    # Claude /rename writes the chosen name to ~/.claude/sessions/<pid>.json —
+    # Claude /rename writes the chosen name to <config>/sessions/<pid>.json —
     # but so does Claude itself, marking its own cwd-derived label
     # nameSource="derived". Only an explicit rename outranks the AI title;
     # honouring a derived name shows "connections-d6" where the native tab shows
     # the conversation's real title.
     if not sid:
         return ''
-    for f in glob.glob(os.path.expanduser('~/.claude/sessions/*.json')):
+    for f in glob.glob(os.path.join(glob.escape(CONFIG), 'sessions', '*.json')):
         try:
             d = json.load(open(f))
         except Exception:
@@ -56,7 +58,7 @@ def find_transcript(path, sid):
     if path and os.path.isfile(path):
         return path
     if sid:
-        hits = glob.glob(os.path.expanduser('~/.claude/projects/*/%s.jsonl' % sid))
+        hits = glob.glob(os.path.join(glob.escape(CONFIG), 'projects', '*', '%s.jsonl' % sid))
         if hits:
             return hits[0]
     return ''

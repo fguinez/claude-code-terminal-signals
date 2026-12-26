@@ -154,7 +154,7 @@ Claude Code lets a hook return a `terminalSequence` that it writes to the termin
 
 `<name>` is resolved the same way Claude names the tab natively, in priority order:
 
-1. A manual `/rename` (stored in `~/.claude/sessions/<pid>.json`).
+1. A manual `/rename` (stored in `<config>/sessions/<pid>.json`).
 2. The AI-generated conversation title (`{"type":"ai-title",...}` entries in the session transcript), located via `transcript_path` or by `session_id`.
 3. The working directory's folder name (last-resort fallback). If the payload carries neither `cwd` nor `workspace_roots`, `$CLAUDE_TITLE` is used, then the folder the hook runs in.
 
@@ -175,7 +175,7 @@ The process table is scanned too, as a fallback for when that file can't be read
   eval '<your command>' < /dev/null && pwd -P >| /tmp/claude-<hash>-cwd
 ```
 
-A background call is just one of those still alive when the turn ends. So the hook walks up its own parent chain to find the owning `claude`, lists that process's direct children, and counts the ones carrying the preamble. Two filters keep it honest:
+(The `< /dev/null` is missing when the command has a heredoc, so it isn't relied on.) A background call is just one of those still alive when the turn ends. So the hook walks up its own parent chain to find the owning `claude`, lists that process's direct children, and counts the ones carrying the preamble. Two filters keep it honest:
 
 - **By signature** — `claude` also parents MCP servers, `caffeinate`, and git helpers. None of them carry the shell-snapshot preamble, so none of them count.
 - **By ancestry** — the hook itself runs inside one of those very shells. Every pid on the walk up is excluded, so a session never sees itself as busy.
@@ -233,7 +233,7 @@ When the background work finishes, Claude Code picks the session back up, and th
 - picks a random color with no live lock (palette: `red blue green yellow purple orange pink cyan`), takes an atomic `mkdir` lock,
 - launches the real binary with `claude "/color <color>"` (Claude auto-runs the slash command on startup), and releases the lock on exit.
 
-It passes straight through (no color) when headless (`-p`/`--print`), when there's no TTY, or when you already gave your own prompt — so it never clobbers your input. If all 8 colors are taken, it repeats one at random.
+It passes straight through (no color) when headless (`-p`/`--print`), when there's no TTY, when the session won't run in this terminal (`--bg`, `--cloud`, `--remote`, `--desktop`, `--teleport`, `--environment`), or when you already gave your own prompt — so it never clobbers your input. The value of an option isn't a prompt, so `claude --model opus` and `claude --resume <id>` do get a color; an option the wrapper doesn't know makes its value look like a prompt, and the session opens without one. If all 8 colors are taken, it repeats one at random.
 
 > Note: `/color` is in-memory only (Claude doesn't persist it to disk), so the color is reassigned on each launch. There's no `--color` flag; the slash-command-on-startup trick is the supported path.
 

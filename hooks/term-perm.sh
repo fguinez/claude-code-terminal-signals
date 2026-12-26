@@ -4,8 +4,12 @@
 #   anything else (real permission prompt) -> ✿
 # Then hands off to term-title.sh (resolved next to this script) to set the tab.
 payload="$(cat)"
-case "$payload" in
-  *AskUserQuestion*) glyph="✦" ;;
+# Compare tool_name itself: a Bash command or a file can mention AskUserQuestion too.
+tool=$(printf '%s' "$payload" | python3 -c '
+import json, sys
+print(json.load(sys.stdin).get("tool_name") or "")' 2>/dev/null)
+case "$tool" in
+  AskUserQuestion) glyph="✦" ;;
   *) glyph="✿" ;;
 esac
 

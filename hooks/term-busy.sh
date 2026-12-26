@@ -37,7 +37,9 @@ MAX_HOPS = 16
 # Every Bash tool call, foreground or background, looks like:
 #   /bin/zsh -c source ~/.claude/shell-snapshots/snapshot-… && … &&
 #     eval '<command>' < /dev/null && pwd -P >| /tmp/claude-<hash>-cwd
-SIGNATURE = ('shell-snapshots/snapshot-', '< /dev/null', 'pwd -P >|')
+# `< /dev/null` is not part of the signature: Claude Code drops that redirect when
+# the command has a heredoc. Keep this in step with term-defer.sh.
+SIGNATURE = ('shell-snapshots/snapshot-', 'pwd -P >|')
 # These hooks reach the same shell; never count them as work still running.
 OURS = ('term-title.sh', 'term-perm.sh', 'term-busy.sh', 'term-agents.sh', 'term-done.sh')
 # A live subagent appends to its own transcript constantly. If that file has gone
